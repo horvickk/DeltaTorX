@@ -1,7 +1,86 @@
-fn main() -> eframe::Result {
-    eframe::run_native("DeltaTorX", eframe::NativeOptions::default(), Box::new(|_| Ok(Box::new(Desktop))))
+#![cfg_attr(all(windows,not(debug_assertions)),windows_subsystem="windows")]
+mod icon;
+mod platform;
+mod view;
+
+use deltatorx_core::{self as core,Command,Profile,Snapshot};
+use std::fs::{self,OpenOptions};
+use std::io;
+use std::path::PathBuf;
+use std::sync::{mpsc,Arc,Mutex};
+
+pub const VERSION:&str=match option_env!("DELTATORX_VERSION") {
+    Some(v)=>v,None=>env!("CARGO_PKG_VERSION")
+};
+
+fn engines()->io::Result<PathBuf>{
+    Ok(std::env::current_exe()?.parent().unwrap().join("engines"))
 }
-struct Desktop;
-impl eframe::App for Desktop {
-    fn update(&mut self, _: &eframe::egui::Context, _: &mut eframe::Frame) {}
+
+fn main(){
+    if let Err(e)=launch(){
+        let message=e.to_string();
+        eprintln!("{message}");
+        #[cfg(windows)] if !std::env::args().any(|a|a.starts_with("--")) {
+            use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW,MB_ICONERROR};
+            let title="DeltaTorX\0".encode_utf16().collect::<Vec<_>>();
+            let body=message.encode_utf16().chain([0]).collect::<Vec<_>>();
+            unsafe{MessageBoxW(std::ptr::null_mut(),body.as_ptr(),title.as_ptr(),MB_ICONERROR);}
+        }
+        std::process::exit(1);
+    }
+}
+
+fn launch()->Result<(),Box<dyn std::error::Error>>{
+    let args:Vec<_>=std::env::args().collect();
+    let test=args.iter().any(|a|a=="--self-test");
+    let preview=args.iter().any(|a|a=="--preview");
+    let root=if test||preview {std::env::temp_dir().join(format!("DeltaTorX check {}",std::process::id()))} else {platform::state_dir()?};
+    fs::create_dir_all(&root)?;
+    if test{
+        let result=core::self_test(&platform::Platform,&engines()?,&root);
+        if let Err(e)=&result {let _=fs::write("smoke-error.txt",e.to_string());}
+        let _=fs::remove_dir_all(&root);
+        return Ok(result?);
+    }
+    let lock=OpenOptions::new().create(true).truncate(false).read(true).write(true).open(root.join("instance.lock"))?;
+    fs2::FileExt::try_lock_exclusive(&lock).map_err(|_|io::Error::other("DeltaTorX is already running."))?;
+    platform::restore(&root)?;
+    let path=root.join("settings.json");
+    let settings:Profile=fs::read(&path).ok().and_then(|b|serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let (tx,rx)=mpsc::channel::<Command>();
+    let status=Arc::new(Mutex::new(Snapshot::default()));
+    let shared=status.clone();
+    let dir=root.clone();
+    let bin=engines()?;
+    let worker=std::thread::spawn(move ||core::run(platform::Platform,bin,dir,rx,shared));
+    let native=eframe::NativeOptions{
+        viewport:eframe::egui::ViewportBuilder::default().with_inner_size([850.,614.])
+            .with_min_inner_size([780.,580.]).with_icon(eframe::egui::IconData{rgba:icon::rgba(),width:64,height:64}),
+        ..Default::default()
+    };
+    let result=eframe::run_native("DeltaTorX",native,Box::new(move |cc|{
+        Ok(Box::new(view::App::new(cc,settings,path,tx,status,preview)))
+    }));
+    // run_native drops the UI sender on close. Wait for the worker's guards
+    // before exiting so an active system proxy can be restored.
+    let joined=worker.join();
+    platform::restore(&root)?;
+    drop(lock);
+    if preview{let _=fs::remove_dir_all(root);}
+    if joined.is_err(){return Err("The connection worker stopped unexpectedly.".into());}
+    result?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests{
+    #[test] fn engine_smoke(){
+        if let Some(bin)=std::env::var_os("DELTATORX_TEST_ENGINES"){
+            let dir=std::env::temp_dir().join(format!("DeltaTorX smoke {}",std::process::id()));
+            let outcome=super::core::self_test(&super::platform::Platform,std::path::Path::new(&bin),&dir);
+            let _=std::fs::remove_dir_all(dir);
+            outcome.unwrap();
+        }
+    }
 }

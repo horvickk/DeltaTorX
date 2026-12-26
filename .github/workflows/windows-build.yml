@@ -2,11 +2,19 @@ name: Build Windows
 on:
   push:
     branches: [windows]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
 permissions:
   contents: read
 jobs:
   build:
     runs-on: windows-2022
+    env:
+      DELTATORX_VERSION: ${{ inputs.version || '1.1.0' }}
     defaults:
       run:
         working-directory: Desktop
@@ -15,11 +23,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: cargo generate-lockfile
-      - uses: actions/upload-artifact@v4
-        with:
-          name: dependency-lock
-          path: Desktop/Cargo.lock
       - uses: actions/cache@v4
         with:
           path: |
@@ -29,8 +32,21 @@ jobs:
             Desktop/cache
           key: dt-win64-1-${{ hashFiles('Desktop/**/Cargo.toml') }}
       - run: ./tools/engines.ps1
-      - run: |
-          Get-Content vendor/tor/pluggable_transports/pt_config.json -TotalCount 6 -ErrorAction SilentlyContinue
-          vendor/tor/tor.exe --version
-          vendor/sing-box.exe version
-      - run: cargo build --locked --release
+      - name: Format Rust sources
+        run: cargo fmt --all
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustfmt
+          path: |
+            Desktop/core/src
+            Desktop/client/src
+            Desktop/client/build.rs
+          retention-days: 1
+      - name: Build native desktop client
+        run: cargo build --locked --release
+      - name: Stage portable client
+        run: ./tools/stage.ps1
+      - name: Test Rust core and bundled executables offline
+        run: |
+          $env:DELTATORX_TEST_ENGINES = (Resolve-Path 'dist/DeltaTorX/engines').Path
+          cargo test --workspace --locked --release -- --nocapture
