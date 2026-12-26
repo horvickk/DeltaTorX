@@ -2,6 +2,12 @@ name: Build Windows
 on:
   push:
     branches: [windows]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Desktop/**'
+      - '.github/workflows/windows-build.yml'
+      - 'Android/app/src/main/assets/bridges/**'
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -33,17 +39,8 @@ jobs:
           key: dt-win64-1-${{ hashFiles('Desktop/**/Cargo.toml') }}
           restore-keys: dt-win64-1-
       - run: ./tools/engines.ps1
-      - name: Format Rust sources
-        run: cargo fmt --all
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rustfmt
-          path: |
-            Desktop/core/src
-            Desktop/client/src
-            Desktop/client/build.rs
-            Desktop/Cargo.lock
-          retention-days: 1
+      - name: Check formatting
+        run: cargo fmt --all -- --check
       - name: Build native desktop client
         run: cargo build --locked --release
       - name: Stage portable client

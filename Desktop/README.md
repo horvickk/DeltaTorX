@@ -58,6 +58,7 @@ Tools, Git, Python 3 and Inno Setup 6. Run the following in PowerShell.
     $env:DELTATORX_TEST_ENGINES = (Resolve-Path dist/DeltaTorX/engines).Path
     cargo test --workspace --locked --release
     ./tools/package.ps1 -Version 1.1.0
+    ./tools/smoke.ps1 -Version 1.1.0
 
 The package script includes third-party notices and corresponding source for the
 standalone sing-box routing executable. The hashes for the official Tor Expert
@@ -66,7 +67,7 @@ stored in the repository. Windows executables are currently unsigned.
 
 The core directory contains the portable session manager, configuration,
 Tor control client, SOCKS5 tests and routing plan. Hardware and Windows
-integration live behind the Host trait. On Linux, run cargo test --locked
--p deltatorx-core. A Linux package is not included in this release.
+integration live behind the Host trait. On Linux, run `cargo test --locked -p deltatorx-core`
+from the Desktop directory. A Linux package is not included in this release.
 
-https://github.com/horvickk/DeltaTorX/releases
+[All releases](https://github.com/horvickk/DeltaTorX/releases)

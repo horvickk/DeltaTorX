@@ -125,7 +125,9 @@ impl Attempt {
     ) -> io::Result<Self> {
         let dir = configure(cfg, kind, engines, root)?;
         let torrc = dir.join("torrc");
-        let file = torrc.to_str().ok_or_else(|| invalid("Invalid profile path."))?;
+        let file = torrc
+            .to_str()
+            .ok_or_else(|| invalid("Invalid profile path."))?;
         let mut args = vec!["-f", file];
         if offline {
             args.extend_from_slice(&["--DisableNetwork", "1"]);
@@ -341,7 +343,9 @@ fn verify_bridge(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
     let sink = TcpListener::bind("127.0.0.1:0")?;
     sink.set_nonblocking(true)?;
     let bridges = fs::read_to_string(engines.join("bridges/obfs4.txt"))?;
-    let cert = bridges.split_whitespace().find(|s| s.starts_with("cert="))
+    let cert = bridges
+        .split_whitespace()
+        .find(|s| s.starts_with("cert="))
         .ok_or_else(|| invalid("Missing obfs4 bridge certificate."))?;
     let cfg = Profile {
         transport: Transport::Custom,
@@ -358,16 +362,22 @@ fn verify_bridge(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
                 socket.set_nonblocking(false)?;
                 socket.set_read_timeout(Some(3 * SECOND))?;
                 (&socket).read_exact(&mut [0; 1])?;
-                let control = test.control.as_mut().ok_or_else(|| invalid("Missing bridge control"))?;
+                let control = test
+                    .control
+                    .as_mut()
+                    .ok_or_else(|| invalid("Missing bridge control"))?;
                 let port = control.socks()?;
                 println!("Lyrebird reached loopback obfs4 bridge. Tor SOCKS port {port}.");
                 return Ok(());
             }
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {},
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
             Err(e) => return Err(e),
         }
         if Instant::now() > deadline {
-            return Err(invalid(format!("Local obfs4 test timed out at {}%.", test.percent)));
+            return Err(invalid(format!(
+                "Local obfs4 test timed out at {}%.",
+                test.percent
+            )));
         }
         thread::sleep(Duration::from_millis(100));
     }
