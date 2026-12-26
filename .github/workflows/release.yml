@@ -281,6 +281,10 @@ jobs:
           EXPECTED_CODE=$(( MAJOR * 10000 + MINOR * 100 + PATCH ))
           for apk in dist/*.apk; do
             badging="$("$AAPT2" dump badging "$apk")"
+            if ! grep -Fq "package: name='io.horvickk.deltatorx'" <<< "$badging" || ! grep -Fq "application-label:'DeltaTorX'" <<< "$badging"; then
+              echo "::error::$apk has the wrong package or label"
+              exit 1
+            fi
             if grep -q '^application-debuggable' <<< "$badging"; then
               echo "::error::$apk is debuggable"
               exit 1

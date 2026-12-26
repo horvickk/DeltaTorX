@@ -3,6 +3,59 @@ use serde_json::{json, Value};
 use std::io;
 use std::path::Path;
 
+use crate::{Split,invalid};
+
+pub fn processes(cfg:&Profile)->io::Result<Vec<String>>{
+    let mut names=vec![];
+    for name in cfg.processes.lines().map(str::trim).filter(|s|!s.is_empty()){
+        if name.len()>200 || !name.to_ascii_lowercase().ends_with(".exe") || name.chars().any(|c|c.is_control()||r"\/:*?<>|".contains(c)) || names.len()>=256{
+            return Err(invalid("Use one file name per line, such as firefox.exe."))
+        }
+        let escaped=name.chars().flat_map(|c| if r".+()[]{}^$".contains(c){vec!['\\',c]}else{vec![c]}).collect::<String>();
+        names.push(format!(r"(?i)(^|[\\/]){escaped}$"));
+    }
+    Ok(names)
+}
+
+pub fn rules(cfg:&Profile,last:&str)->io::Result<Vec<Value>>{
+    let mut result=Vec::new();
+    if cfg.routes.len()>65536{return Err(invalid("Route rules exceed 64 KB."))}
+    for (i,line) in cfg.routes.lines().enumerate(){
+        let line=line.trim();
+        if line.is_empty() || line.starts_with('#'){continue}
+        let bad=||invalid(format!("Invalid route on line {}. Use e.g. block domain:ads.example",i+1));
+        let (action,rule)=line.split_once(' ').ok_or_else(bad)?;
+        let (typ,v)=rule.trim().split_once(':').ok_or_else(bad)?;
+        if v.trim()!=v || v.is_empty() || v.len()>512 || result.len()>=512 || v.chars().any(char::is_control){return Err(bad())}
+        let mut r=match action{
+            "proxy"=>json!({"action":"route","outbound":last,"network":"tcp"}),
+            "block"=>json!({"action":"reject"}),
+            "bypass"=>json!({"action":"route","outbound":"uplink"}),
+            _=>return Err(bad())
+        };
+        match typ{
+            "domain"|"full" if v.trim_start_matches('.').split('.').all(|s|!s.is_empty()&&s.chars().all(|c|c.is_alphanumeric()||c=='-'))=>{
+                let field=if typ=="domain"{"domain_suffix"}else{"domain"};
+                r[field]=v.trim_start_matches('.').into()
+            }
+            "keyword"=>r["domain_keyword"]=v.into(),
+            "regexp"=>r["domain_regex"]=v.into(),
+            "ip"|"cidr"=>{
+                let (host,mask)=v.split_once('/').map(|(a,b)|(a,Some(b))).unwrap_or((v,None));
+                let addr=host.parse::<std::net::IpAddr>().map_err(|_|bad())?;
+                let max=if addr.is_ipv4(){32}else{128};
+                if let Some(mask)=mask{if !mask.parse::<u8>().is_ok_and(|n|n<=max){return Err(bad())}}
+                r["ip_cidr"]=v.into()
+            }
+            "port"=>{let n=v.parse::<u16>().map_err(|_|bad())?;if n==0{return Err(bad())}r["port"]=n.into()}
+            "protocol" if matches!(v,"tls"|"http"|"bittorrent"|"quic")=>r["protocol"]=v.into(),
+            _=>return Err(bad())
+        }
+        result.push(r);
+    }
+    Ok(result)
+}
+
 pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result<Value> {
     cfg.validate()?;
     let mut outbounds = vec![json!({
@@ -20,7 +73,10 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
         "type":"mixed","tag":"local","listen":"127.0.0.1","listen_port":cfg.port
     })];
     let mut rules = vec![];
+    let custom=crate::route::rules(cfg,last)?;
     let tun = cfg.mode == Mode::Tunnel;
+    let direct=tun || custom.iter().any(|r| r["outbound"]=="uplink");
+    if direct{outbounds.push(json!({"type":"direct","tag":"uplink","domain_resolver":"bootstrap"}));}
     if tun {
         inbounds.push(json!({
             "type":"tun","tag":"tunnel","interface_name":"DeltaTorX",
@@ -36,12 +92,22 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
             format!("(?i)^{escaped}$")
         });
         // Only the two bundled transport programs may leave via the physical interface.
-        outbounds.push(json!({"type":"direct","tag":"uplink","domain_resolver":"bootstrap"}));
         rules.push(
             json!({"inbound":"tunnel","process_path_regex":paths,"action":"route","outbound":"uplink"}),
         );
-        rules.push(json!({"inbound":"tunnel","port":53,"action":"hijack-dns"}));
+        rules.insert(0,json!({"inbound":"tunnel","port":53,"action":"hijack-dns"}));
+        // The health probe must measure Tor even in an include-only profile.
+        rules.push(json!({"inbound":"tunnel","domain":"check.torproject.org","network":"tcp","action":"route","outbound":last}));
+        if cfg.split!=Split::Off{
+            let mut scope=json!({"process_path_regex":processes(cfg)?});
+            if cfg.split==Split::Only{scope["invert"]=true.into()}
+            rules.push(json!({"type":"logical","mode":"and","rules":[{"inbound":"tunnel"},scope],"action":"route","outbound":"uplink"}));
+        }
     }
+    if custom.iter().any(|r|r.get("protocol").is_some()){
+        rules.push(json!({"action":"sniff","timeout":"250ms"}));
+    }
+    rules.extend(custom);
     // Tor carries TCP. Never fall back to a direct connection for unsupported UDP.
     rules.push(json!({"network":"udp","action":"reject"}));
     let mut data = json!({
@@ -49,7 +115,7 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
         "inbounds":inbounds,"outbounds":outbounds,
         "route":{"auto_detect_interface":tun,"rules":rules,"final":last}
     });
-    if tun {
+    if direct {
         // A/AAAA answers are synthetic. Restore the original hostname on the
         // TCP flow and let the final SOCKS peer resolve it. Only the explicit
         // direct outbound resolves names using the physical interface.
@@ -98,6 +164,19 @@ mod tests {
         assert_eq!(v["dns"]["servers"][2]["detour"], "relay");
         assert_eq!(v["inbounds"][1]["strict_route"], true);
         assert_eq!(v["route"]["rules"][0]["inbound"], "tunnel");
-        assert_eq!(v["route"]["rules"][2]["action"], "reject");
+        assert_eq!(v["route"]["rules"][0]["action"],"hijack-dns");
+        assert_eq!(v["route"]["rules"][3]["action"],"reject");
+        assert_eq!(v["outbounds"][0]["inet4_bind_address"],"127.0.0.1");
+    }
+    #[test]
+    fn split_mode_keeps_dns_and_router_ahead_of_user_rules(){
+        let mut cfg=Profile{mode:Mode::Tunnel,split:Split::Only,processes:"Example (x64).exe".into(),routes:"block domain:ad.example\nbypass ip:192.168.0.0/16\nproxy port:90".into(),..Default::default()};
+        let v=configuration(&cfg,9001,Path::new("C:/Test (1)")).unwrap();
+        assert_eq!(v["route"]["rules"][3]["rules"][1]["invert"],true);
+        assert_eq!(v["route"]["rules"][4]["domain_suffix"],"ad.example");
+        for bad in ["bypass ip:8.8.8.0/66","proxy port:0","bypass domain:","route action:direct"]{
+            cfg.routes=bad.into();
+            assert!(cfg.validate().is_err());
+        }
     }
 }

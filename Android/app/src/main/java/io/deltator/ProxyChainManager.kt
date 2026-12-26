@@ -205,7 +205,7 @@ object ProxyChainManager {
             connection.readTimeout = 12_000
             connection.instanceFollowRedirects = false
             connection.useCaches = false
-            connection.setRequestProperty("User-Agent", "DeltaTor-Android")
+            connection.setRequestProperty("User-Agent", "DeltaTorX-Android")
             val status = connection.responseCode
             if (status != HttpURLConnection.HTTP_OK) throw IOException("HTTP $status")
             connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->

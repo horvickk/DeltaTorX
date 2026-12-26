@@ -81,7 +81,7 @@ android {
 
     defaultConfig {
         // Differs from upstream (io.deltator) so the fork installs next to the original.
-        applicationId = "io.horvickk.deltator"
+        applicationId = "io.horvickk.deltatorx"
         minSdk = 24
         targetSdk = 35
         versionCode = appVersionCode

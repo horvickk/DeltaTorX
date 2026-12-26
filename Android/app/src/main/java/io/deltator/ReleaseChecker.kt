@@ -60,7 +60,7 @@ object ReleaseChecker {
             conn.connectTimeout = 8000
             conn.readTimeout = 8000
             conn.requestMethod = "GET"
-            conn.setRequestProperty("User-Agent", "DeltaTor-Android")
+            conn.setRequestProperty("User-Agent", "DeltaTorX-Android")
             val code = conn.responseCode
             if (code != 200) {
                 Log.w(TAG, "Update check HTTP $code")
@@ -192,7 +192,7 @@ object ReleaseChecker {
         // through Settings explicitly, rather than yanking them out of the app
         // without warning.
         if (!canInstall(context)) {
-            val msg = "Allow installing from this source for DeltaTor, then try again."
+            val msg = "Allow installing from this source for DeltaTorX, then try again."
             AppState.updateRelease { it.copy(lastError = msg) }
             notifyError(context, apkTag, msg)
             return
@@ -207,7 +207,7 @@ object ReleaseChecker {
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
             val sessionId = installer.createSession(params)
             installer.openSession(sessionId).use { session ->
-                session.openWrite("DeltaTor", 0, file.length()).use { out ->
+                session.openWrite("DeltaTorX", 0, file.length()).use { out ->
                     file.inputStream().use { input -> input.copyTo(out) }
                     session.fsync(out)
                 }
@@ -312,7 +312,7 @@ object ReleaseChecker {
             context,
             NotificationCompat.Builder(context, TorVpnService.CHANNEL_UPDATES)
                 .setSmallIcon(R.drawable.ic_tor)
-                .setContentTitle("DeltaTor $apkTag downloading")
+                .setContentTitle("DeltaTorX $apkTag downloading")
                 .setContentText(if (pct >= 0) "$pct% downloaded" else "Downloading update\u2026")
                 .setProgress(if (total > 0L) 100 else 0, pct.coerceAtLeast(0), total <= 0L)
                 .setContentIntent(openAppIntent(context))
@@ -338,7 +338,7 @@ object ReleaseChecker {
             context,
             NotificationCompat.Builder(context, TorVpnService.CHANNEL_UPDATES)
                 .setSmallIcon(R.drawable.ic_tor)
-                .setContentTitle("DeltaTor $version ready")
+                .setContentTitle("DeltaTorX $version ready")
                 .setContentText("Tap to install the new version.")
                 .setContentIntent(tap)
                 .setAutoCancel(true)
@@ -352,7 +352,7 @@ object ReleaseChecker {
             context,
             NotificationCompat.Builder(context, TorVpnService.CHANNEL_UPDATES)
                 .setSmallIcon(R.drawable.ic_tor)
-                .setContentTitle("DeltaTor $version update")
+                .setContentTitle("DeltaTorX $version update")
                 .setContentText(text)
                 .setContentIntent(openAppIntent(context))
                 .setAutoCancel(true)

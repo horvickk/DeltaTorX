@@ -188,7 +188,7 @@ class TorVpnService : VpnService() {
          * network where nothing works is reported rather than retried all evening.
          */
         /** Title shared by every automatic-recovery notice. */
-        const val RECOVERY_TITLE = "DELTATOR CHANGED THE CONNECTION MODE"
+        const val RECOVERY_TITLE = "DELTATORX CHANGED THE CONNECTION MODE"
     }
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -251,7 +251,7 @@ class TorVpnService : VpnService() {
         if (cpuHolds == 0) {
             if (wakeLock == null) {
                 wakeLock = (getSystemService(POWER_SERVICE) as PowerManager)
-                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DeltaTor:vpn")
+                    .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DeltaTorX:vpn")
                     .apply { setReferenceCounted(false) }
             }
             try {
@@ -450,12 +450,12 @@ class TorVpnService : VpnService() {
         leftovers.blocked.firstOrNull { it.port == proxyPort }?.let { holder ->
             val what = when {
                 holder.ours == true ->
-                    "a leftover DeltaTor process that would not exit"
+                    "a leftover DeltaTorX process that would not exit"
                 holder.pid != null ->
                     "another app (${holder.describe()})"
                 else -> "an unknown process"
             }
-            val advice = if (holder.ours == true) "Force-stop DeltaTor from the system " +
+            val advice = if (holder.ours == true) "Force-stop DeltaTorX from the system " +
                 "app info, or" else "Close that app, or"
             fail(
                 "SOCKS5 port $proxyPort on 127.0.0.1 is held by $what and could not be " +
@@ -661,7 +661,7 @@ class TorVpnService : VpnService() {
                 AppState.NoticeKind.AutoRecovery ->
                     "$wasMode made no progress for a minute, which on this network " +
                         "usually means it is blocked.\n\n" +
-                        "DeltaTor stopped that attempt, switched the connection mode to " +
+                        "DeltaTorX stopped that attempt, switched the connection mode to " +
                         "Auto and started again. Auto races every transport that works " +
                         "here, so it is more likely to find one.\n\n" +
                         "Auto is now your connection mode. If you would rather pick " +
@@ -849,7 +849,7 @@ class TorVpnService : VpnService() {
         startStatsPolling()
         startLinkWatch()
         startExitLocator(proxyHost, proxyPort)
-        Log.i(TAG, "DeltaTor connected. Winner: ${w.name}, SOCKS5 at $proxyHost:$proxyPort")
+        Log.i(TAG, "DeltaTorX connected. Winner: ${w.name}, SOCKS5 at $proxyHost:$proxyPort")
         Log.endSession("connected via ${w.name}")
     }
 
@@ -1012,7 +1012,7 @@ class TorVpnService : VpnService() {
 
     /** The fresh interface the chain session builds on. */
     fun chainBuilderForSstp(): android.net.VpnService.Builder = Builder().also {
-        it.setSession("DeltaTor SSTP")
+        it.setSession("DeltaTorX SSTP")
     }
 
     /** The chain's tunnel is carrying packets: the interface is ours now. */
@@ -1104,7 +1104,7 @@ class TorVpnService : VpnService() {
                 progressValue = 0
             )
             AppState.ChainStatus.CONNECTED -> updateNotification(
-                "DeltaTor · chain → ${chain.host}" +
+                "DeltaTorX · chain → ${chain.host}" +
                     (chain.pingMs?.takeIf { it >= 0 }?.let { " · $it ms" } ?: ""),
                 progress = false,
                 progressValue = 0
@@ -1136,7 +1136,7 @@ class TorVpnService : VpnService() {
         }
         return try {
             val builder = Builder()
-                .setSession("DeltaTor")
+                .setSession("DeltaTorX")
                 .setMtu(VPN_MTU)
                 .addAddress(VPN_ADDRESS, 32)
                 .addDnsServer(DEFAULT_DNS)
@@ -1296,7 +1296,7 @@ class TorVpnService : VpnService() {
                 TAG,
                 tunSection {
                     line("establish", if (tun == null) "returned null" else "ok fd=${tun.fd}")
-                    line("session", "DeltaTor mtu=$VPN_MTU addr=$VPN_ADDRESS/32 dns=$DEFAULT_DNS")
+                    line("session", "DeltaTorX mtu=$VPN_MTU addr=$VPN_ADDRESS/32 dns=$DEFAULT_DNS")
                     line("ipv6", if (captureIpv6) "captured ($VPN_ADDRESS6, ::/0)" else "not captured: the network has none")
                 }
             )
@@ -1385,9 +1385,9 @@ class TorVpnService : VpnService() {
     ): String {
         val reconnecting = AppState.state.value.reconnecting
         return if (reconnecting) {
-            "DeltaTor \u2014 Reconnecting|Restoring the tunnel\u2026"
+            "DeltaTorX \u2014 Reconnecting|Restoring the tunnel\u2026"
         } else {
-            "DeltaTor \u2014 Connected|\u2191 ${formatBytes(upSpeed)}/s  \u2193 ${formatBytes(downSpeed)}/s\n" +
+            "DeltaTorX \u2014 Connected|\u2191 ${formatBytes(upSpeed)}/s  \u2193 ${formatBytes(downSpeed)}/s\n" +
                 "Total: \u2191 ${formatBytes(txBytes)}  \u2193 ${formatBytes(rxBytes)}"
         }
     }
@@ -2081,7 +2081,7 @@ class TorVpnService : VpnService() {
         return withStateActions(
             NotificationCompat.Builder(this, CHANNEL_VPN_STATUS)
                 .setSmallIcon(R.drawable.ic_tor)
-                .setContentTitle("DeltaTor")
+                .setContentTitle("DeltaTorX")
                 .setContentText(text)
                 .setContentIntent(mainPendingIntent)
                 .setOngoing(true)

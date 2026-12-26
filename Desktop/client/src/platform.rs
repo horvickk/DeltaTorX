@@ -20,7 +20,7 @@ pub fn state_dir() -> io::Result<PathBuf> {
 #[path = "windows.rs"]
 mod os;
 #[cfg(windows)]
-pub use os::restore;
+pub use os::{restore,elevated as is_admin,job};
 
 // Kept deliberately separate from Windows. The portable core and UI can be
 // tested on Linux without accessing the host's network configuration.
@@ -59,13 +59,14 @@ impl Host for Platform {
             ))
         }
     }
+    #[cfg(windows)]
+    fn elevate(&self,cfg:&deltatorx_core::Profile,tor_port:u16)->io::Result<Option<std::net::TcpStream>>{
+        if is_admin(){return Ok(None)}
+        crate::elevation::request(cfg,tor_port).map(Some)
+    }
     fn check_mode(&self, mode: Mode) -> io::Result<()> {
         #[cfg(windows)]
-        {
-            if mode == Mode::Tunnel && !os::elevated() {
-                return Err(io::Error::other("Full tunnel needs administrator rights. Reopen DeltaTorX as administrator or use System proxy."));
-            }
-        }
+        let _=mode;
         #[cfg(not(windows))]
         if mode != Mode::Socks {
             return Err(io::Error::other("Select Local SOCKS on this platform."));

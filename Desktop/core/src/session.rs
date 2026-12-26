@@ -1,4 +1,4 @@
-use crate::{control::Control, invalid, ping, profile::torrc, route, Mode, Profile, Transport};
+use crate::{control::Control, invalid, profile::torrc, route, Mode, Profile, Transport};
 use std::fs;
 use std::io;
 use std::net::{TcpListener, TcpStream};
@@ -17,12 +17,14 @@ pub trait Host: Send + 'static {
     fn prepare(&self, command: &mut Process);
     fn supervise(&self, process: &Child) -> io::Result<Box<dyn Send>>;
     fn proxy(&self, state: &Path, port: u16) -> io::Result<Box<dyn Send>>;
+    fn elevate(&self,_cfg:&Profile,_port:u16)->io::Result<Option<TcpStream>>{Ok(None)}
     fn check_mode(&self, mode: Mode) -> io::Result<()>;
 }
 
 pub enum Command {
     Start(Profile),
     Ping,
+    Exit(String),
     Stop,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -46,6 +48,10 @@ pub struct Snapshot {
     pub measuring: bool,
     pub read: u64,
     pub written: u64,
+    pub down_speed:u64,
+    pub up_speed:u64,
+    pub ip:Option<std::net::IpAddr>,
+    pub log:Arc<Vec<String>>,
 }
 
 type Status = Arc<Mutex<Snapshot>>;
@@ -107,12 +113,7 @@ fn configure(cfg: &Profile, kind: Transport, engines: &Path, root: &Path) -> io:
             }
         }
     }
-    let bridges = match kind {
-        Transport::Obfs4 | Transport::WebTunnel | Transport::Snowflake => fs::read_to_string(
-            engines.join(format!("bridges/{}.txt", kind.label().to_lowercase())),
-        )?,
-        _ => String::new(),
-    };
+    let bridges=crate::bridges::choose(cfg,kind,engines,root);
     fs::write(dir.join("torrc"), torrc(cfg, kind, &dir, &bridges)?)?;
     Ok(dir)
 }
@@ -188,153 +189,227 @@ fn wait_for_proxy(process: &mut ProcessGuard, port: u16) -> io::Result<()> {
     Err(io::Error::other("The local proxy did not start in time."))
 }
 
+enum Router {
+    Local(ProcessGuard),
+    Elevated(TcpStream),
+}
+
+impl Router {
+    fn stopped(&mut self)->io::Result<bool>{
+        match self {
+            Self::Local(p)=>Ok(p.child.try_wait()?.is_some()),
+            Self::Elevated(pipe)=>match pipe.peek(&mut [0;1]){
+                Err(e) if e.kind()==io::ErrorKind::WouldBlock=>Ok(false),
+                _=>Ok(true)
+            }
+        }
+    }
+
+    fn start(host:&impl Host, engines:&Path,root:&Path,cfg:&Profile,port:u16)->io::Result<Self>{
+        let elevated=if cfg.mode==Mode::Tunnel{host.elevate(cfg,port)?}else{None};
+        let mut handle=if let Some(stream)=elevated{Self::Elevated(stream)}else{
+            fs::write(root.join("route.json"),serde_json::to_vec(&route::configuration(cfg,port,engines)?)?)?;
+            Self::Local(launch(host,&engine(engines,"sing-box"),root,&["run","-c","route.json"])?)
+        };
+        for _ in 0..100{
+            if handle.stopped()?{return Err(invalid("Routing engine stopped. Check the rules, local port and other VPN adapters."))}
+            if TcpStream::connect_timeout(&([127,0,0,1],cfg.port).into(),Duration::from_millis(50)).is_ok(){return Ok(handle)}
+            thread::sleep(Duration::from_millis(50));
+        }
+        Err(io::Error::other("The routing engine timed out."))
+    }
+}
+
+fn note(state:&Status,cfg:&Profile,msg:impl Into<String>){
+    if !cfg.logging{return}
+    let mut s=state.lock().unwrap();
+    let log=Arc::make_mut(&mut s.log);
+    if log.len()>=128{log.remove(0);}
+    let sec=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()%86400;
+    log.push(format!("{:02}:{:02}:{:02}   {}",sec/3600,sec/60%60,sec%60,msg.into()));
+}
+
 fn session(
-    host: &impl Host,
-    engines: &Path,
-    root: &Path,
-    cfg: Profile,
-    commands: &Receiver<Command>,
-    state: &Status,
-) -> io::Result<()> {
+    host:&impl Host,engines:&Path,root:&Path,cfg:&Profile,commands:&Receiver<Command>,state:&Status,
+)->io::Result<()>{
     cfg.validate()?;
     host.check_mode(cfg.mode)?;
-    let reservation = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, cfg.port))
-        .map_err(|_| invalid(format!("Port {} is busy. Change it in Settings.", cfg.port)))?;
-    let mut attempts = Vec::new();
-    let mut failure = invalid("No available transports.");
-    for kind in cfg.transport.candidates() {
-        match Attempt::start(host, &cfg, kind, engines, root, false) {
-            Ok(a) => attempts.push(a),
-            Err(e) => failure = e,
+    let mut reservation=Some(TcpListener::bind((std::net::Ipv4Addr::LOCALHOST,cfg.port))
+        .map_err(|_|invalid(format!("Port {} is busy. Change it in Settings.",cfg.port)))?);
+    let mut tunnel=None;
+    // Installing the default routes under an already-open guard connection
+    // can strand its TCP stream on the old interface. Create TUN first and
+    // give the winning Tor process the reserved loopback port afterwards.
+    let pending_port=if cfg.mode==Mode::Tunnel{
+        let listener=TcpListener::bind("127.0.0.1:0")?;
+        drop(reservation.take());
+        note(state,cfg,"Starting Windows tunnel");
+        tunnel=Some(Router::start(host,engines,root,cfg,listener.local_addr()?.port())?);
+        if stopped(commands,Duration::ZERO){return Ok(())}
+        Some(listener)
+    }else{None};
+    let preferred=fs::read(root.join("winner.json")).ok().and_then(|b|serde_json::from_slice(&b).ok());
+    let mut queue=std::collections::VecDeque::from(cfg.candidates(preferred));
+    let mut attempts:Vec<Attempt>=vec![];
+    let mut failure=invalid("No available transports.");
+    let deadline=Instant::now()+180*SECOND;
+    let mut next=Instant::now();
+    let mut winner=loop{
+        if let Some(t)=&mut tunnel{
+            if t.stopped()?{return Err(io::Error::other("Windows tunnel closed during startup."))}
         }
-    }
-    let deadline = Instant::now() + Duration::from_secs(180);
-    let mut winner = loop {
-        if stopped(commands, Duration::from_millis(350)) {
-            return Ok(());
+        if cfg.economy && !queue.is_empty() && attempts.len()>=2 && Instant::now()>=next{
+            if let Some((idx,_))=attempts.iter().enumerate().min_by_key(|(_,a)|a.percent){
+                attempts.remove(idx);
+            }
         }
-        attempts.retain_mut(|a| match a.poll() {
-            Ok(()) => true,
-            Err(e) => {
-                failure = e;
-                false
+        while !queue.is_empty() && (!cfg.economy || attempts.is_empty() || Instant::now()>=next){
+            let kind=queue.pop_front().unwrap();
+            note(state,cfg,format!("{}  ·  starting",kind.label()));
+            match Attempt::start(host,cfg,kind,engines,root,false){
+                Ok(a)=>{attempts.push(a);next=Instant::now()+if attempts.len()>1{25*SECOND}else{7*SECOND};},
+                Err(e)=>{note(state,cfg,e.to_string());failure=e}
+            }
+        }
+        if stopped(commands,Duration::from_millis(500)){return Ok(())}
+        attempts.retain_mut(|a|{
+            let before=a.percent;
+            match a.poll(){
+                Ok(())=>{if before/10!=a.percent/10{note(state,cfg,format!("{}  ·  {}%",a.kind.label(),a.percent))} true},
+                Err(e)=>{note(state,cfg,e.to_string());failure=e;false}
             }
         });
-        if attempts.is_empty() {
-            return Err(failure);
-        }
-        state.lock().unwrap().candidates = attempts.iter().map(|a| (a.kind, a.percent)).collect();
-        if let Some(i) = attempts.iter().position(|a| a.percent == 100) {
-            break attempts.swap_remove(i);
-        }
-        if Instant::now() >= deadline {
-            return Err(io::Error::other(
-                "No circuit after 3 minutes. Try a different bridge.",
-            ));
-        }
+        if attempts.is_empty() && queue.is_empty(){return Err(failure)}
+        state.lock().unwrap().candidates=attempts.iter().map(|a|(a.kind,a.percent)).collect();
+        if let Some(i)=attempts.iter().position(|a|a.percent==100){break attempts.swap_remove(i)}
+        if Instant::now()>=deadline{return Err(io::Error::other("No Tor circuit after 3 minutes. Try a different bridge."))}
     };
     drop(attempts);
-    let ctl = winner.control.as_mut().unwrap();
-    let port = ctl.socks()?;
-    let routing = route::configuration(&cfg, port, engines)?;
-    fs::write(root.join("route.json"), serde_json::to_vec(&routing)?)?;
+    let ctl=winner.control.as_mut().unwrap();
+    if let Some(listener)=pending_port{
+        let port=listener.local_addr()?.port();
+        drop(listener);
+        ctl.query(&format!("SETCONF SocksPort=127.0.0.1:{port}"))?;
+        if ctl.socks()?!=port{return Err(io::Error::other("Tor did not accept the tunnel port."))}
+    }
     drop(reservation);
-    let mut router = launch(
-        host,
-        &engine(engines, "sing-box"),
-        root,
-        &["run", "-c", "route.json"],
-    )?;
-    wait_for_proxy(&mut router, cfg.port)?;
-    if stopped(commands, Duration::ZERO) {
-        return Ok(());
-    }
-    let _proxy = if cfg.mode == Mode::System {
-        Some(host.proxy(root, cfg.port)?)
-    } else {
-        None
-    };
-    *state.lock().unwrap() = Snapshot {
-        phase: Phase::Online,
-        transport: Some(winner.kind),
-        started: Some(Instant::now()),
-        measuring: true,
-        ..Default::default()
-    };
-    let (tx, rx) = mpsc::channel();
-    let mut measuring = false;
-    let mut request = true;
-    let mut stats = Instant::now();
-    loop {
-        if request && !measuring {
-            request = false;
-            measuring = true;
-            state.lock().unwrap().measuring = true;
-            let tx = tx.clone();
-            let config = cfg.clone();
-            thread::spawn(move || {
-                let elapsed = config.relay().and_then(|hop| ping(port, hop));
-                let _ = tx.send(elapsed);
-            });
+    let mut router=match tunnel{Some(t)=>t,None=>Router::start(host,engines,root,cfg,ctl.socks()?)?};
+    if stopped(commands,Duration::ZERO){return Ok(())}
+    note(state,cfg,"Checking HTTPS and exit address");
+    // Delay the system proxy switch and Online state until a real response.
+    let mut proxy=None;
+    let (tx,rx)=mpsc::channel();
+    let mut measuring=false;
+    let mut request=true;
+    let mut stats=Instant::now();
+    let mut sample=Instant::now();
+    let mut ready=false;
+    let mut failures=0;
+    loop{
+        if request && !measuring{
+            request=false;
+            measuring=true;
+            state.lock().unwrap().measuring=true;
+            let tx=tx.clone();
+            let config=cfg.clone();
+            thread::spawn(move||{let _=tx.send(crate::probe::run(&config));});
         }
-        if let Ok(result) = rx.try_recv() {
-            measuring = false;
-            let mut s = state.lock().unwrap();
-            s.measuring = false;
-            s.ping_ms = result.ok();
-        }
-        if Instant::now() >= stats {
-            if router.child.try_wait()?.is_some() || winner.process.child.try_wait()?.is_some() {
-                return Err(io::Error::other(
-                    "The connection stopped unexpectedly. Please reconnect.",
-                ));
+        if let Ok(result)=rx.try_recv(){
+            measuring=false;
+            match result{
+                Ok(p)=>{
+                    failures=0;
+                    if !ready {
+                        if cfg.mode==Mode::System{proxy=Some(host.proxy(root,cfg.port)?);}
+                        if cfg.memory{
+                            if let Ok(orconns)=ctl.query("GETINFO orconn-status"){
+                                crate::bridges::remember(root,&winner.dir,winner.kind,&orconns)
+                            }
+                        }
+                        ready=true;
+                        let mut s=state.lock().unwrap();
+                        s.phase=Phase::Online;s.started=Some(Instant::now());s.transport=Some(winner.kind);
+                    }
+                    note(state,cfg,format!("HTTPS check passed in {} ms",p.ms));
+                    let mut s=state.lock().unwrap();
+                    s.measuring=false;s.ping_ms=Some(p.ms);s.ip=p.ip;s.message.clear();
+                },
+                Err(e)=>{
+                    failures+=1;
+                    note(state,cfg,e.to_string());
+                    if !ready && failures>=2{return Err(e)}
+                    if !ready || (cfg.recovery && failures==1){request=true;}
+                    else if cfg.recovery{return Err(e)}
+                    else{
+                        let mut s=state.lock().unwrap();
+                        s.measuring=false;s.ping_ms=None;s.ip=None;
+                        s.message="Route check failed. Test again or reconnect.".to_string();
+                    }
+                }
             }
-            let (read, written) = ctl.bytes()?;
-            let mut s = state.lock().unwrap();
-            s.read = read;
-            s.written = written;
-            stats = Instant::now() + 2 * SECOND;
         }
-        let wait = if measuring {
-            Duration::from_millis(160)
-        } else {
-            SECOND
-        };
-        match commands.recv_timeout(wait) {
-            Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => break,
-            Ok(Command::Ping) if !measuring => request = true,
-            _ => {}
+        if Instant::now()>=stats{
+            if router.stopped()? || winner.process.child.try_wait()?.is_some(){
+                return Err(io::Error::other("The connection stopped unexpectedly."))
+            }
+            let (read,written)=ctl.bytes()?;
+            let mut s=state.lock().unwrap();
+            let elapsed=sample.elapsed().as_secs_f64().max(0.01);
+            if s.read!=0 || s.written!=0 {
+                s.down_speed=(read.saturating_sub(s.read) as f64/elapsed) as u64;
+                s.up_speed=(written.saturating_sub(s.written) as f64/elapsed) as u64;
+            }
+            s.read=read;s.written=written;
+            sample=Instant::now();
+            stats=sample+if cfg.economy{3*SECOND}else{SECOND};
+        }
+        let wait=if measuring{Duration::from_millis(200)}else{stats.saturating_duration_since(Instant::now())};
+        match commands.recv_timeout(wait){
+            Ok(Command::Stop)|Err(RecvTimeoutError::Disconnected)=>break,
+            Ok(Command::Ping) if !measuring=>request=true,
+            Ok(Command::Exit(codes)) if ready=>{
+                let mut next=cfg.clone();next.exit=codes;
+                let countries=next.countries()?;
+                if countries.is_empty(){ctl.query("RESETCONF ExitNodes")?;}else{ctl.query(&format!("SETCONF ExitNodes={countries}"))?;}
+                ctl.query("SIGNAL NEWNYM")?;
+                note(state,cfg,"Exit preference changed for new circuits");
+                request=true;
+            }
+            _=>{}
         }
     }
-    state.lock().unwrap().phase = Phase::Stopping;
-    drop(_proxy);
+    state.lock().unwrap().phase=Phase::Stopping;
+    drop(proxy);
     drop(router);
-    let _ = ctl.query("SIGNAL SHUTDOWN");
+    let _=ctl.query("SIGNAL SHUTDOWN");
     Ok(())
 }
 
-pub fn run(
-    host: impl Host,
-    engines: PathBuf,
-    root: PathBuf,
-    commands: Receiver<Command>,
-    state: Status,
-) {
-    while let Ok(command) = commands.recv() {
-        if let Command::Start(cfg) = command {
-            *state.lock().unwrap() = Snapshot {
-                phase: Phase::Connecting,
-                ..Default::default()
-            };
-            let result = session(&host, &engines, &root, cfg, &commands, &state);
-            *state.lock().unwrap() = match result {
-                Ok(()) => Snapshot::default(),
-                Err(e) => Snapshot {
-                    phase: Phase::Error,
-                    message: e.to_string(),
-                    ..Default::default()
-                },
-            };
+pub fn run(host:impl Host,engines:PathBuf,root:PathBuf,commands:Receiver<Command>,state:Status){
+    while let Ok(command)=commands.recv(){
+        if let Command::Start(mut cfg)=command{
+            let mut retried=false;
+            loop{
+                let log=if retried{state.lock().unwrap().log.clone()}else{Arc::default()};
+                *state.lock().unwrap()=Snapshot{phase:Phase::Connecting,log,..Default::default()};
+                let result=session(&host,&engines,&root,&cfg,&commands,&state);
+                if let Err(ref e)=result{
+                    note(&state,&cfg,e.to_string());
+                    if cfg.recovery && !retried && !matches!(e.kind(),io::ErrorKind::InvalidInput|io::ErrorKind::PermissionDenied){
+                        note(&state,&cfg,"Recovery  ·  retrying with standard Tor settings");
+                        retried=true;
+                        cfg.template=crate::DEFAULT_TORRC.into();
+                        cfg.memory=false;
+                        if !stopped(&commands,2*SECOND){continue}
+                        *state.lock().unwrap()=Snapshot::default();
+                        break
+                    }
+                }else{note(&state,&cfg,"Disconnected")}
+                let mut s=state.lock().unwrap();
+                let (phase,message)=match result{Ok(())=>(Phase::Idle,String::new()),Err(e)=>(Phase::Error,e.to_string())};
+                *s=Snapshot{phase,message,log:s.log.clone(),..Default::default()};
+                break
+            }
         }
     }
 }
@@ -395,7 +470,7 @@ pub fn self_test(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
         Transport::Direct,
         Transport::Snowflake,
         Transport::Obfs4,
-        Transport::WebTunnel,
+        Transport::WebTunnel,Transport::Vanilla,Transport::Meek,Transport::Combined,Transport::Fresh,
     ] {
         let dir = configure(&cfg, kind, engines, root)?;
         let check = Process::new(engine(engines, "tor/tor"))
@@ -424,6 +499,8 @@ pub fn self_test(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
         "Authenticated offline Tor control, traffic {:?}",
         ctl.bytes()?
     );
+    let temp_port=TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    ctl.query(&format!("SETCONF SocksPort=127.0.0.1:{temp_port}"))?;
     ctl.query("SIGNAL SHUTDOWN")?;
     drop(tor);
     verify_bridge(host, engines, root)?;
@@ -432,6 +509,9 @@ pub fn self_test(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
     cfg.port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
     for mode in [Mode::Tunnel, Mode::System, Mode::Socks] {
         cfg.mode = mode;
+        cfg.split=crate::Split::Only;
+        cfg.processes="example.exe".into();
+        cfg.routes="block domain:ads.example\nbypass ip:192.0.2.0/24\nproxy protocol:tls".into();
         for chain in ["relay.example:1080", ""] {
             cfg.chain = chain.into();
             let routing = route::configuration(&cfg, dummy, engines)?;
@@ -445,6 +525,8 @@ pub fn self_test(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
             }
         }
     }
+    cfg.split=crate::Split::Off;
+    cfg.routes.clear();
     for relay in ["", "relay.example:1080"] {
         cfg.chain = relay.into();
         let routing = route::configuration(&cfg, dummy, engines)?;

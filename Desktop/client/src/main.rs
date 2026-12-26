@@ -1,5 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod icon;
+#[cfg(windows)]
+mod elevation;
 mod platform;
 mod view;
 
@@ -42,6 +44,11 @@ fn main() {
 
 fn launch() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
+    #[cfg(windows)]
+    if args.get(1).is_some_and(|x|x=="--tunnel-worker") {
+        if args.len()!=4{return Err("Invalid tunnel arguments.".into())}
+        return Ok(elevation::serve(&engines()?,args[2].parse()?,args[3].parse()?)?);
+    }
     let test = args.iter().any(|a| a == "--self-test");
     let preview = args.iter().any(|a| a == "--preview");
     let root = if test || preview {
