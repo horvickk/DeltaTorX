@@ -136,6 +136,7 @@ pub struct App {
     copied: Option<Instant>,
     preview: bool,
     frame: u32,
+    idle_test:Option<Instant>,
     page:usize,
     maintenance:crate::maintenance::Maintenance,
     apps:Vec<String>,
@@ -152,11 +153,17 @@ impl App {
         tx: Sender<Command>,
         shared: Arc<Mutex<Snapshot>>,
         preview: bool,
+        idle_test:bool,
     ) -> Self {
         let mut visuals = Visuals::dark();
         visuals.override_text_color = Some(WHITE);
         visuals.selection.bg_fill = C::from_rgb(83, 68, 156);
         visuals.extreme_bg_color = C::from_rgb(9, 12, 22);
+        visuals.widgets.inactive.weak_bg_fill=CARD;
+        visuals.widgets.inactive.bg_fill=CARD;
+        visuals.widgets.hovered.weak_bg_fill=C::from_rgb(40,36,68);
+        visuals.widgets.hovered.fg_stroke=Stroke::new(1.5,PURPLE);
+        visuals.widgets.inactive.fg_stroke=Stroke::new(1.5,PURPLE);
         visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
         cc.egui_ctx.set_theme(Theme::Dark);
         cc.egui_ctx.set_visuals(visuals);
@@ -174,7 +181,7 @@ impl App {
             error: String::new(),
             copied: None,
             preview,
-            frame: 0,
+            idle_test:idle_test.then(Instant::now),            frame: 0,
         }
     }
 
@@ -235,7 +242,7 @@ impl App {
             (
                 Mode::Tunnel,
                 "Full tunnel",
-                "TCP and DNS · Windows prompts for access",
+                "TCP and DNS · Windows requests access",
             ),
             (
                 Mode::Socks,
@@ -588,6 +595,8 @@ impl App {
         ui.scope_builder(UiBuilder::new().max_rect(area),|ui|{
             ui.set_clip_rect(area);
             ui.spacing_mut().item_spacing=vec2(10.,10.);
+            ui.spacing_mut().interact_size.y=26.;
+            ui.spacing_mut().button_padding=vec2(10.,6.);
             ui.style_mut().override_font_id=Some(FontId::proportional(15.));
             ui.visuals_mut().selection.bg_fill=C::from_rgb(77,59,135);
             ScrollArea::vertical().id_salt(("settings",self.page)).auto_shrink([false,false]).show(ui,|ui|{
@@ -842,6 +851,13 @@ impl eframe::App for App {
                     self.home(ui, w, h, &s);
                 }
             });
+        if let Some(start)=self.idle_test{
+            if start.elapsed()>=Duration::from_secs(8){
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }else{
+                ctx.request_repaint_after(Duration::from_secs(8).saturating_sub(start.elapsed()));
+            }
+        }
         if self.preview {
             self.frame += 1;
             if self.frame == 4 || self.frame == 10 {

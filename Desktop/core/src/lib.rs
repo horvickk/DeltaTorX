@@ -19,3 +19,5 @@ use std::io;
 fn invalid(why: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, why.into())
 }
+pub use route::isolated_tun;
+pub use loopback::tun as check_adapter;

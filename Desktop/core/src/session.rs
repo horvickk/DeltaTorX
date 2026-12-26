@@ -444,7 +444,11 @@ fn verify_bridge(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
                     .control
                     .as_mut()
                     .ok_or_else(|| invalid("Missing bridge control"))?;
-                let port = control.socks()?;
+                let previous=control.socks()?;
+                let port=TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+                control.query(&format!("SETCONF SocksPort=127.0.0.1:{port}"))?;
+                if previous==port || control.socks()?!=port{return Err(invalid("Tor SOCKS port did not move."))}
+                control.query("GETINFO orconn-status")?;
                 println!("Lyrebird reached loopback obfs4 bridge. Tor SOCKS port {port}.");
                 return Ok(());
             }
@@ -546,11 +550,7 @@ pub fn self_test(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
         cfg.chain.clear();
         cfg.mode=Mode::Tunnel;
         let mut config=route::configuration(&cfg,dummy,engines)?;
-        let tun=&mut config["inbounds"][1];
-        tun["route_address"]=serde_json::json!(["198.18.0.0/15"]);
-        tun["strict_route"]=false.into();
-        tun["dns_mode"]="disabled".into();
-        tun.as_object_mut().unwrap().remove("dns_address");
+        crate::isolated_tun(&mut config);
         config["log"]["level"]="info".into();
         fs::write(root.join("route.json"),serde_json::to_vec(&config)?)?;
         let mut router=launch(host,&engine(engines,"sing-box"),root,&["run","-c","route.json"])?;

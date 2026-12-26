@@ -34,6 +34,9 @@ impl Host for Platform {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
+            if _command.get_program().to_string_lossy().ends_with("sing-box.exe"){
+                _command.env("GOMAXPROCS","2").env("GOMEMLIMIT","96MiB");
+            }
             _command.creation_flags(0x08000000); // CREATE_NO_WINDOW
         }
     }

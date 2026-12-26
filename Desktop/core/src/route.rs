@@ -133,6 +133,15 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
     Ok(data)
 }
 
+/// Keep the hosted smoke test separate from the machine's normal routes.
+pub fn isolated_tun(config:&mut Value){
+    let tun=&mut config["inbounds"][1];
+    tun["route_address"]=json!(["198.18.0.0/15"]);
+    tun["strict_route"]=false.into();
+    tun["dns_mode"]="disabled".into();
+    tun.as_object_mut().unwrap().remove("dns_address");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

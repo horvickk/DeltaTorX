@@ -13,7 +13,8 @@ fn timeout(stream:&TcpStream)->io::Result<()>{
     stream.set_write_timeout(Some(Duration::from_secs(5)))
 }
 
-pub fn request(cfg:&Profile,tor_port:u16)->io::Result<TcpStream>{
+pub fn request(cfg:&Profile,tor_port:u16)->io::Result<TcpStream>{launch(cfg,tor_port,false)}
+fn launch(cfg:&Profile,tor_port:u16,isolated:bool)->io::Result<TcpStream>{
     let server=TcpListener::bind("127.0.0.1:0")?;
     server.set_nonblocking(true)?;
     let mut random=[0u8;16];
@@ -23,7 +24,8 @@ pub fn request(cfg:&Profile,tor_port:u16)->io::Result<TcpStream>{
     let token=u128::from_le_bytes(random);
     let exe:Vec<_>=env::current_exe()?.as_os_str().encode_wide().chain([0]).collect();
     let verb:Vec<_>="runas\0".encode_utf16().collect();
-    let args:Vec<_>=format!("--tunnel-worker {} {token}\0",server.local_addr()?.port()).encode_utf16().collect();
+    let flag=if isolated{"--test-tunnel-worker"}else{"--tunnel-worker"};
+    let args:Vec<_>=format!("{flag} {} {token}\0",server.local_addr()?.port()).encode_utf16().collect();
     let result=unsafe{ShellExecuteW(std::ptr::null_mut(),verb.as_ptr(),exe.as_ptr(),args.as_ptr(),std::ptr::null(),0)};
     if result as isize<=32{
         return Err(io::Error::new(io::ErrorKind::PermissionDenied,"Administrator access was cancelled or unavailable. Select System proxy or allow the Windows prompt."));
@@ -50,7 +52,7 @@ pub fn request(cfg:&Profile,tor_port:u16)->io::Result<TcpStream>{
     Err(io::Error::other("Timed out waiting for the Windows tunnel helper."))
 }
 
-pub fn serve(engines:&Path,port:u16,token:u128)->io::Result<()> {
+pub fn serve(engines:&Path,port:u16,token:u128,isolated:bool)->io::Result<()> {
     if !super::platform::is_admin(){return Err(io::Error::other("Administrator access is required."))}
     let mut control=TcpStream::connect_timeout(&([127,0,0,1],port).into(), Duration::from_secs(3))?;
     timeout(&control)?;
@@ -65,8 +67,11 @@ pub fn serve(engines:&Path,port:u16,token:u128)->io::Result<()> {
     if profile.mode!=Mode::Tunnel || tor_port<1024 || tor_port==profile.port{return Err(io::Error::other("Invalid tunnel request."))}
     // Construct the route here. Never accept executable paths, arbitrary router
     // configuration, environment variables or shell commands over the channel.
-    let route=route_config(&profile,tor_port,engines)?;
-    let mut proc=Command::new(engines.join("sing-box.exe")).current_dir(engines)
+    let mut route=route_config(&profile,tor_port,engines)?;
+    if isolated {deltatorx_core::isolated_tun(&mut route);}
+    let mut cmd=Command::new(engines.join("sing-box.exe"));
+    if profile.economy{cmd.env("GOMAXPROCS","2").env("GOMEMLIMIT","96MiB");}
+    let mut proc=cmd.current_dir(engines)
         .args(["run","-c","stdin"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null())
         .creation_flags(0x08000000).spawn()?;
     let group=match super::platform::job(&proc){Ok(g)=>g,Err(e)=>{let _=proc.kill();let _=proc.wait();return Err(e)}};
@@ -83,4 +88,28 @@ pub fn serve(engines:&Path,port:u16,token:u128)->io::Result<()> {
     drop(group);
     let _=proc.wait();
     Ok(())
+}
+
+pub fn verify()->io::Result<()>{
+    if !super::platform::is_admin() || env::var("RUNNER_ENVIRONMENT").as_deref()!=Ok("github-hosted"){
+        return Err(io::Error::other("Helper check requires an isolated, elevated Windows runner."))
+    }
+    let peer=TcpListener::bind("127.0.0.1:0")?;
+    let port=TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
+    let cfg=Profile{mode:Mode::Tunnel,port,..Default::default()};
+    let pipe=launch(&cfg,peer.local_addr()?.port(),true)?;
+    let now=Instant::now();
+    loop{
+        if TcpStream::connect_timeout(&([127,0,0,1],port).into(),Duration::from_millis(100)).is_ok(){break}
+        if now.elapsed()>Duration::from_secs(8){return Err(io::Error::other("Tunnel helper did not start."))}
+        thread::sleep(Duration::from_millis(80));
+    }
+    thread::sleep(Duration::from_secs(2));
+    deltatorx_core::check_adapter(peer)?;
+    drop(pipe);
+    for _ in 0..50{
+        if TcpListener::bind(("127.0.0.1",port)).is_ok(){return Ok(())}
+        thread::sleep(Duration::from_millis(100))
+    }
+    Err(io::Error::other("Tunnel helper did not release its port."))
 }
