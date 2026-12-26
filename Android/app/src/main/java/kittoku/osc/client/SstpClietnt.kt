@@ -22,6 +22,8 @@ import kittoku.osc.unit.sstp.SstpCallDisconnect
 import kittoku.osc.unit.sstp.SstpCallDisconnectAck
 import kittoku.osc.unit.sstp.SstpEchoRequest
 import kittoku.osc.unit.sstp.SstpEchoResponse
+import android.os.SystemClock
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.isActive
@@ -69,6 +71,26 @@ internal class SstpClient(val bridge: SharedBridge) {
     private var jobRequest: Job? = null
     private var jobControl: Job? = null
 
+    @Volatile private var pendingEcho: CompletableDeferred<Unit>? = null
+
+    /** One small round trip to the VPN Gate peer. Never block tunnel startup on a pong. */
+    internal suspend fun measurePing(): Long {
+        val response = CompletableDeferred<Unit>()
+        pendingEcho = response
+        return try {
+            withTimeoutOrNull(10_000L) {
+                val start = SystemClock.elapsedRealtime()
+                bridge.sslTerminal!!.send(SstpEchoRequest().toByteBuffer())
+                response.await()
+                SystemClock.elapsedRealtime() - start
+            } ?: -1L
+        } catch (_: java.io.IOException) {
+            -1L
+        } finally {
+            pendingEcho = null
+        }
+    }
+
     internal fun launchJobControl() {
         jobControl = bridge.scope.launch(bridge.handler) {
             while (isActive) {
@@ -79,7 +101,7 @@ internal class SstpClient(val bridge: SharedBridge) {
                         }
                     }
 
-                    is SstpEchoResponse -> { }
+                    is SstpEchoResponse -> pendingEcho?.complete(Unit)
 
                     is SstpCallDisconnect -> {
                         bridge.controlMailbox.send(

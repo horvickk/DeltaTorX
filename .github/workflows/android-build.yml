@@ -32,8 +32,16 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x Android/gradlew
 
-      - name: Build debug APK
-        run: ./Android/gradlew -p Android assembleDebug --no-daemon
+      - name: Run unit tests and build debug APK
+        run: ./Android/gradlew -p Android testDebugUnitTest assembleDebug --no-daemon
+
+      - name: Verify native libraries and APK alignment for 16 KB pages
+        run: |
+          set -euo pipefail
+          python3 Android/scripts/check-apk-alignment.py Android/app/build/outputs/apk/debug/*.apk
+          for apk in Android/app/build/outputs/apk/debug/*.apk; do
+            "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
+          done
 
       - name: Package the three artifacts
         run: |
@@ -52,9 +60,23 @@ jobs:
             fi
           }
 
+          # Check the JUnit output and the generated assets inside each APK.
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          suites = [ET.parse(p).getroot() for p in Path("Android/app/build/test-results/testDebugUnitTest").glob("TEST-*.xml")]
+          assert suites, "Missing unit test results"
+          for suite in suites:
+              print(suite.get("name"), suite.get("tests"), "tests,", suite.get("skipped"), "skipped")
+          PYTHON
+
           # 1. The APK itself.
           find Android/app/build/outputs/apk -name '*.apk' -exec cp {} dist/stage/apk/ \;
-          pack dist/stage/apk "$PWD/dist/deltatorx-debug-apk.zip"
+          for apk in dist/stage/apk/*.apk; do
+            unzip -p "$apk" assets/CombinedMemory.txt | cmp - Android/CombinedMemory.txt
+            unzip -tq "$apk" assets/geo/geosite.dat assets/geo/geoip.dat
+            sha256sum "$apk"
+          done
 
           # 2. The sources, from the commit that was built, so the zip and the
           #    APK cannot disagree about what "this build" was.
@@ -79,7 +101,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: deltatorx-debug-apk
-          path: dist/deltatorx-debug-apk.zip
+          path: dist/stage/apk/*.apk
           if-no-files-found: error
 
       - name: Upload the sources

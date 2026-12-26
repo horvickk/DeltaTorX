@@ -258,6 +258,8 @@ internal class Controller(private val bridge: SharedBridge) {
         return false
     }
 
+    internal suspend fun measurePing(): Long = sstpClient?.measurePing() ?: -1L
+
     internal fun disconnect() { // use if the user want to normally disconnect
         kill {
             sstpClient?.sendLastPacket(SSTP_MESSAGE_TYPE_CALL_DISCONNECT)
@@ -273,9 +275,8 @@ internal class Controller(private val bridge: SharedBridge) {
                 cancelClients()
 
                 cleanup?.invoke()
-
-                closeTerminals()
             } finally {
+                closeTerminals()
                 bridge.onSessionEnded()
             }
         }

@@ -93,7 +93,7 @@ object TorSocksBridge {
     ).map { InetAddress.getByAddress(it) }
 
     private var torHost: String = "127.0.0.1"
-    private var torSocksPort: Int = 0
+    @Volatile private var torSocksPort: Int = 0
     @Volatile private var torDnsPort: Int = 0
     private var localAuthUsername: String? = null
     private var localAuthPassword: String? = null
@@ -185,6 +185,9 @@ object TorSocksBridge {
     }
 
     fun isRunning(): Boolean = running.get()
+
+    /** Internal chain sockets must use Tor even if a routing rule bypasses .opengw.net. */
+    fun activeTorPort(): Int? = torSocksPort.takeIf { isRunning() && it in 1..65535 }
 
     /**
      * Send new connections to a different Tor SOCKS port without rebinding.

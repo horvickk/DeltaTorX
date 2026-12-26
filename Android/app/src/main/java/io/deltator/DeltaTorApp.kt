@@ -28,13 +28,13 @@ class DeltaTorApp : Application() {
         ExitNodes.init(this)
         RouteStore.init(this)
         createNotificationChannels()
-        BridgeStore.refreshState(this)
-        appScope.launch { BridgeStore.autoUpdateIfStale(this@DeltaTorApp) }
+        appScope.launch {
+            BridgeStore.refreshState(this@DeltaTorApp)
+            BridgeStore.autoUpdateIfStale(this@DeltaTorApp)
+        }
         appScope.launch { ReleaseChecker.check(this@DeltaTorApp) }
-        // Proxy chain: restore the persisted pool, then refresh it if the day
-        // has turned and demand the daily worker keeps it turning.
-        ProxyChainManager.init(this)
-        appScope.launch { ProxyChainManager.updateIfNeeded(this@DeltaTorApp) }
+        // Opening the sheet loads the cache and refreshes it on demand.
+        // WorkManager handles subsequent background refreshes.
         scheduleProxyChainDailyUpdate()
         // A fresh install only: the first-run flag is still unset here, and
         // MainActivity sets it as soon as the screen is up, so an upgrading
@@ -46,15 +46,22 @@ class DeltaTorApp : Application() {
 
     /**
      * One update of the VPN Gate pool per day, surviving the app being swiped
-     * away. KEEP so every launch does not replace the 24-hour rhythm with a
-     * fresh timer.
+     * away. UPDATE applies the constraints to existing installs without
+     * starting a new periodic work request on every launch.
      */
     private fun scheduleProxyChainDailyUpdate() {
         try {
             androidx.work.WorkManager.getInstance(this).enqueueUniquePeriodicWork(
                 "proxy_chain_daily_update",
-                androidx.work.ExistingPeriodicWorkPolicy.KEEP,
+                androidx.work.ExistingPeriodicWorkPolicy.UPDATE,
                 androidx.work.PeriodicWorkRequestBuilder<ProxyChainWorker>(24, java.util.concurrent.TimeUnit.HOURS)
+                    .setInitialDelay(24, java.util.concurrent.TimeUnit.HOURS)
+                    .setConstraints(
+                        androidx.work.Constraints.Builder()
+                            .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                            .setRequiresBatteryNotLow(true)
+                            .build()
+                    )
                     .build()
             )
         } catch (e: Exception) {
@@ -126,15 +133,6 @@ object Config {
     var chainVerifyTlsCert: Boolean
         get() = prefs.getBoolean("chain_verify_tls_cert", false)
         set(value) = prefs.edit().putBoolean("chain_verify_tls_cert", value).apply()
-
-    /** What the live chain is measured with once it exists. */
-    var chainTestUrl: String
-        get() = prefs.getString("chain_test_url", ProxyChainManager.DEFAULT_TEST_URL)
-            ?: ProxyChainManager.DEFAULT_TEST_URL
-        set(value) = prefs.edit().putString(
-            "chain_test_url",
-            value.ifBlank { ProxyChainManager.DEFAULT_TEST_URL }
-        ).apply()
 
     /**
      * Whether a dying chain is allowed to pick its own next server. Off, and a

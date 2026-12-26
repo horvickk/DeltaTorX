@@ -2,15 +2,13 @@ package io.deltator.tunnel
 
 import android.content.Context
 import io.deltator.util.AppLog as Log
-import java.net.HttpURLConnection
-import java.net.URL
 
 /**
  * Hands a brand-new install a starting set of vetted bridges.
  *
  * A fresh install has no cached lists and no memory yet, so its first connects
- * grind through whatever the collector published that day. This downloads one
- * curated list once, saves it as the combined transport's cache so combined
+ * grind through whatever the collector published that day. This reads one
+ * curated list from the APK, saves it as the combined transport's cache so combined
  * mode merges it in at connect time, and seeds the combined memory pool so the
  * combined-memory twin starts warm instead of empty.
  *
@@ -19,23 +17,10 @@ import java.net.URL
  */
 object CombinedMemorySeed {
     private const val TAG = "CombinedMemorySeed"
-    private const val SEED_URL =
-        "https://github.com/Delta-Kronecker/Delta-Tor/raw/refs/heads/test/Android/CombinedMemory.txt"
 
     fun seedIfFresh(context: Context) {
         try {
-            val conn = URL(SEED_URL).openConnection() as HttpURLConnection
-            conn.connectTimeout = 15_000
-            conn.readTimeout = 15_000
-            conn.instanceFollowRedirects = true
-            conn.setRequestProperty("User-Agent", "DeltaTor-Android")
-            val code = conn.responseCode
-            if (code !in 200..399) {
-                Log.w(TAG, "seed HTTP $code")
-                return
-            }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
+            val body = context.assets.open("CombinedMemory.txt").bufferedReader().use { it.readText() }
             val lines = body.lines().map { it.trim() }
                 .filter { it.isNotEmpty() && !it.startsWith("#") }
             if (lines.isEmpty()) {

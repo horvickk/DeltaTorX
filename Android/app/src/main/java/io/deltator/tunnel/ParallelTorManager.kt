@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicLong
  * bridge the app has except fresh, merged the same way into one runner. It keeps
  * no list of its own, so its size is just the sum of the ones it covers.
  *
- * Bridge lists are fetched from the Tor-Bridges-Collector repository at runtime.
+ * Bridge lists are fetched from the OnionHop-Bridges-Collector repository at runtime.
  * The runner whose Tor reports "Bootstrapped 100%" first wins; the other three
  * are stopped immediately.
  */
@@ -154,7 +154,7 @@ object ParallelTorManager {
     fun baseTransportOf(name: String): String = name.substringBefore(MEMORY_SUFFIX)
 
     private const val BRIDGE_BASE_URL =
-        "https://raw.githubusercontent.com/Delta-Kronecker/Tor-Bridges-Collector/refs/heads/main/bridge"
+        "https://raw.githubusercontent.com/center2055/OnionHop-Bridges-Collector/main/bridge"
 
     /**
      * Remote bridge lists per transport. webtunnel is published as two files and
@@ -170,8 +170,9 @@ object ParallelTorManager {
             "$BRIDGE_BASE_URL/webtunnel_ipv6.txt"
         ),
         TRANSPORT_SNOWFLAKE to listOf("$BRIDGE_BASE_URL/snowflake.txt"),
-        TRANSPORT_DNSTT to listOf("$BRIDGE_BASE_URL/dnstt.txt"),
-        TRANSPORT_MEEK_LITE to listOf("$BRIDGE_BASE_URL/meek_lite.txt"),
+        // The current upstream collector does not publish DNS tunnel bridges.
+        TRANSPORT_DNSTT to emptyList(),
+        TRANSPORT_MEEK_LITE to listOf("$BRIDGE_BASE_URL/meek-azure.txt"),
         TRANSPORT_FRESH to listOf(
             "$BRIDGE_BASE_URL/webtunnel_72h.txt",
             "$BRIDGE_BASE_URL/vanilla_72h.txt",
@@ -183,10 +184,7 @@ object ParallelTorManager {
     )
 
     /**
-     * The same files are bundled in the APK under assets/bridges/, so a connect
-     * works on the first launch and while the network is unavailable. The asset
-     * name is the last path segment of its URL, so the two lists can never drift
-     * apart.
+     * The APK includes fallback lists for offline startup in assets/bridges/.
      */
     const val BUNDLED_ASSET_DIR = "bridges"
 
@@ -197,7 +195,11 @@ object ParallelTorManager {
      */
     val TWINNED_MODES: Set<String> = BRIDGE_SOURCES.keys + TRANSPORT_COMBINED
 
-    fun bundledAssetName(url: String): String = url.substringAfterLast('/')
+    internal fun bundledAssetNames(name: String, urls: List<String>): List<String> = when (name) {
+        TRANSPORT_DNSTT -> listOf("dnstt.txt")
+        TRANSPORT_MEEK_LITE -> listOf("meek_lite.txt")
+        else -> urls.map { it.substringAfterLast('/') }
+    }
 
     private const val RACE_TIMEOUT_MS = 1_800_000L
 
@@ -845,7 +847,7 @@ object ParallelTorManager {
             val cached = BridgeStore.lines(context, name)
             val content = when {
                 !cached.isNullOrBlank() -> cached
-                else -> readBundled(context, urls)?.also { BridgeStore.saveLines(context, name, it) }
+                else -> readBundled(context, name, urls)?.also { BridgeStore.saveLines(context, name, it) }
                     ?: downloadLists(urls).also { if (it.isNotBlank()) BridgeStore.saveLines(context, name, it) }
             }
             lines[name] = content
@@ -856,9 +858,9 @@ object ParallelTorManager {
     }
 
     /** The bundled copies of every file this transport is built from. */
-    private fun readBundled(context: Context, urls: List<String>): String? {
-        val bodies = urls.mapNotNull { url ->
-            readBundledAsset(context, "$BUNDLED_ASSET_DIR/${bundledAssetName(url)}")
+    internal fun readBundled(context: Context, name: String, urls: List<String>): String? {
+        val bodies = bundledAssetNames(name, urls).mapNotNull { asset ->
+            readBundledAsset(context, "$BUNDLED_ASSET_DIR/$asset")
         }
         return mergeBridgeLists(bodies).ifBlank { null }
     }

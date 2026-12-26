@@ -112,6 +112,7 @@ android {
             signingConfig = signingConfigs.findByName("release")
         }
         debug {
+            applicationIdSuffix = ".debug"
             isMinifyEnabled = false
         }
     }
@@ -156,6 +157,13 @@ android {
             path = file("src/main/cpp/Android.mk")
         }
     }
+}
+
+// Package the repository snapshot once. Fresh installs can seed even when offline.
+val combinedMemoryDir = layout.buildDirectory.dir("generated/combinedMemory")
+val bundleCombinedMemory = tasks.register<Sync>("bundleCombinedMemory") {
+    from(rootProject.file("CombinedMemory.txt"))
+    into(combinedMemoryDir)
 }
 
 // --- Route lists ---------------------------------------------------------------
@@ -264,7 +272,11 @@ val fetchGeoLists = tasks.register<FetchGeoListsTask>("fetchGeoLists") {
     outputDir.set(geoAssetsDir)
 }
 
-android.sourceSets.getByName("main").assets.srcDir(fetchGeoLists.map { it.outputDir })
+// Source directories alone do not schedule their producing tasks in AGP.
+android.sourceSets.getByName("main").assets.srcDirs(combinedMemoryDir.get().asFile, geoAssetsDir.get().asFile)
+tasks.named("preBuild") {
+    dependsOn(bundleCombinedMemory, fetchGeoLists)
+}
 
 kotlin {
     compilerOptions {

@@ -28,7 +28,7 @@ object AppState {
         FirstRun,
 
         /**
-         * The three-language warning that sits between a tap on the PROXY CHAIN
+         * The warning that sits between a tap on the PROXY CHAIN
          * card and its server list, so nobody chains by reflex.
          */
         ChainIntro
@@ -99,6 +99,8 @@ object AppState {
         val txSpeed: Float = 0f,
         val rxSpeed: Float = 0f,
         val connectedAtMillis: Long = 0,
+        /** Tor TCP connect time. Null while measuring, -1 if unavailable. */
+        val pingMs: Long? = null,
         val exitCode: String = "",
         val exitName: String = "",
         val exitIp: String = "",
@@ -137,12 +139,25 @@ object AppState {
         val port: Int = 0,
         /** Last line worth reading: a retry count, a drop reason, a failure. */
         val message: String = "",
-        /** URL-test latency measured through the live chain, -1 = not measured. */
-        val urlMs: Int = -1,
+        /** Echo round-trip over the negotiated SSTP session. */
+        val pingMs: Long? = null,
         /** Batch reachability test progress, -1 = not running. */
         val tested: Int = -1,
         val testTotal: Int = -1,
     )
+
+    internal val torPings = PingRequests()
+    internal val chainPings = PingRequests()
+
+    internal data class PingTarget(val requests: PingRequests, val ms: Long?)
+
+    internal fun pingTarget(vpn: VpnState, chain: ChainState): PingTarget? = when {
+        vpn.stopping || vpn.connecting || vpn.reconnecting || vpn.error != null -> null
+        chain.status == ChainStatus.CONNECTING || chain.status == ChainStatus.STOPPING -> null
+        chain.status == ChainStatus.CONNECTED -> PingTarget(chainPings, chain.pingMs)
+        vpn.connected || vpn.socksEndpoint.isNotEmpty() -> PingTarget(torPings, vpn.pingMs)
+        else -> null
+    }
 
     private val _chainState = MutableStateFlow(ChainState())
     val chainState: StateFlow<ChainState> = _chainState.asStateFlow()
