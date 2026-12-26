@@ -507,3 +507,19 @@ mod tests {
         .is_err());
     }
 }
+
+#[test]
+fn protection_and_proxy_constraints(){
+ let mut p:Profile=serde_json::from_str(r#"{"mode":"Tunnel","port":9051}"#).unwrap();
+ assert!(!p.kill_switch&&!p.startup&&p.tray&&p.gate.is_empty());
+ p.kill_switch=true;
+ p.routes="bypass domain:example.org".into();
+ assert!(p.validate().is_err());
+ p.routes.clear();
+ p.split=Split::Only;p.processes="example.exe".into();
+ assert!(p.validate().is_err());
+ p.split=Split::Off;
+ p.gate="vpn.opengw.net:443".into();
+ assert!(p.validate().is_ok());
+ p.chain="proxy.test:1080".into();assert!(p.validate().is_err());
+}

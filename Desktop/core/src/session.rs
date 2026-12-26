@@ -77,6 +77,8 @@ fn launch(host: &impl Host, exe: &Path, cwd: &Path, args: &[&str]) -> io::Result
     if std::env::var_os("DTX_TEST_WINDOWS_TUN").is_some() && exe.ends_with("sing-box.exe") {
         command.stderr(Stdio::inherit());
     }
+    #[cfg(test)]
+    if exe.ends_with("gate.exe") && std::env::var("DTX_LIVE").as_deref()==Ok("1"){command.stderr(Stdio::inherit());}
     host.prepare(&mut command);
     let child = command.spawn().map_err(|e| {
         io::Error::other(format!(
@@ -1014,6 +1016,11 @@ fn public_route() {
             .port(),
         ..Default::default()
     };
+    let mut cfg=cfg;
+    if let Ok(server)=std::env::var("DTX_LIVE_GATE"){
+        crate::gate::endpoint(&server).unwrap();
+        cfg.gate=server;
+    }
     let worker = thread::spawn(move || run(Runner, engines, dir, rx, output));
     tx.send(Command::Start(cfg.clone())).unwrap();
     let start = Instant::now();
@@ -1027,7 +1034,7 @@ fn public_route() {
         }
         if s.phase == Phase::Online {
             println!(
-                "Live Windows route: verified HTTPS and Tor exit in {:?} ms",
+                "Live Windows route: verified HTTPS through the selected route in {:?} ms",
                 s.ping_ms
             );
             break true;
@@ -1042,6 +1049,7 @@ fn public_route() {
     };
     let mut second = false;
     if passed {
+        tx.send(Command::Inspect).unwrap();
         let addr = crate::tunnel::resolve("ip.me").unwrap();
         let reply = crate::probe::system_curl()
             .unwrap()
@@ -1069,7 +1077,10 @@ fn public_route() {
             "Live Windows route: repeated HTTPS probe {:?} ms",
             repeat.as_ref().map(|p| p.ms)
         );
-        second = repeat.is_ok()
+        let s=status.lock().unwrap();
+        let located=s.circuits.iter().flat_map(|c|&c.hops).filter(|h|h.country.is_some()).count();
+        println!("Local circuit view: {} circuits and {} geolocated hops",s.circuits.len(),located);
+        second = located>0 && repeat.is_ok()
             && reply.status.success()
             && (code.starts_with('2') || code.starts_with('3'));
     }
@@ -1078,4 +1089,55 @@ fn public_route() {
     worker.join().unwrap();
     let _ = fs::remove_dir_all(root);
     assert!(passed && second);
+}
+
+#[test]
+fn retry_keeps_one_worker_and_blocks_until_disconnect(){
+    use std::{io::Read,sync::atomic::{AtomicUsize,Ordering}};
+    struct Fake {
+        elevations:Arc<AtomicUsize>,
+        listener:TcpListener,
+        held:Mutex<Option<TcpStream>>,
+    }
+    impl Host for Fake{
+        fn prepare(&self,_:&mut Process){}
+        fn supervise(&self,_:&Child)->io::Result<Box<dyn Send>>{unreachable!()}
+        fn proxy(&self,_:&Path,_:u16)->io::Result<Box<dyn Send>>{unreachable!()}
+        fn check_mode(&self,_:Mode)->io::Result<()>{Ok(())}
+        fn elevate(&self,_:&Profile,_:u16)->io::Result<Option<TcpStream>>{
+            self.elevations.fetch_add(1,Ordering::SeqCst);
+            let pipe=TcpStream::connect(self.listener.local_addr()?)?;
+            pipe.set_nonblocking(true)?;
+            *self.held.lock().unwrap()=Some(self.listener.accept()?.0);
+            Ok(Some(pipe))
+        }
+    }
+    let count=Arc::new(AtomicUsize::new(0));
+    let router=claim(0).unwrap();
+    let port=router.local_addr().unwrap().port();
+    let peer=claim(0).unwrap();
+    let host=Fake{elevations:count.clone(),listener:peer,held:Mutex::new(None)};
+    let root=std::env::temp_dir().join(format!("DTX retry {} {port}",std::process::id()));
+    let dir=root.clone();
+    let state=Arc::new(Mutex::new(Snapshot::default()));
+    let shared=state.clone();
+    let (tx,rx)=mpsc::channel();
+    let task=thread::spawn(move||run(host,dir.join("missing-binaries"),dir,rx,shared));
+    let cfg=Profile{mode:Mode::Tunnel,kill_switch:true,port,transport:Transport::Direct,recovery:true,..Default::default()};
+    tx.send(Command::Start(cfg)).unwrap();
+    for _ in 0..120{
+        if state.lock().unwrap().phase==Phase::Blocked{break}
+        thread::sleep(Duration::from_millis(50))
+    }
+    let status=state.lock().unwrap().clone();
+    assert_eq!(status.phase,Phase::Blocked,"{}",status.message);
+    assert!(status.locked);
+    assert_eq!(count.load(Ordering::SeqCst),1);
+    assert_eq!(status.log.iter().filter(|l|l.contains("starting")).count(),2);
+    tx.send(Command::Stop).unwrap();drop(tx);
+    task.join().unwrap();
+    assert_eq!(state.lock().unwrap().phase,Phase::Idle);
+    let mut socket=router.accept().unwrap().0;
+    let mut b=[0;1];assert_eq!(socket.read(&mut b).unwrap(),0);
+    let _=fs::remove_dir_all(root);
 }

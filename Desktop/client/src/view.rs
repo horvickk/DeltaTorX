@@ -124,7 +124,12 @@ fn elapsed(started: Option<Instant>) -> String {
     format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
 }
 
+#[path="circuit_view.rs"] mod circuit_view;
+#[path="directory.rs"] mod directory;
+
 pub struct App {
+    map:circuit_view::Map,
+    directory:directory::Directory,
     cfg: Profile,
     draft: Profile,
     port: String,
@@ -173,6 +178,8 @@ impl App {
         Self {
             #[cfg(windows)]
             tray:if preview||idle_test{None}else{crate::desktop::Tray::new(cc,settings.tray)},
+            map:Default::default(),
+            directory:Default::default(),
             cfg: settings.clone(),
             draft: settings.clone(),
             port: settings.port.to_string(),
@@ -220,6 +227,11 @@ impl App {
                 false
             }
         }
+    }
+
+    fn tray_available(&self)->bool{
+       #[cfg(windows)] {self.tray.is_some()}
+       #[cfg(not(windows))] {false}
     }
 
     fn edit(&mut self) {
@@ -644,8 +656,9 @@ impl App {
             "Tor config",
             "Activity",
             "Updates",
+            "VPN Gate",
         ];
-        let tw = (w - 60. - 6. * 8.) / 7.;
+        let tw = (w - 60. - 7. * 8.) / 8.;
         for (i, t) in tabs.iter().enumerate() {
             if button(
                 ui,
@@ -699,10 +712,9 @@ impl App {
                             right.checkbox(&mut self.draft.startup,"Launch at Windows sign-in");
                             right.checkbox(&mut self.draft.kill_switch,"Kill Switch  ·  Full tunnel only");
                             help(right,"Block direct traffic during a session and recovery. Disconnect or quit to restore access.");
-                            right.add_space(5.);
-                            caption(right,"PROXY CHAIN   /   OPTIONAL");
-                            edit_line(right,&mut self.draft.chain,"SOCKS5 host:port");
-                            help(right,"Adds a relay after Tor. Use a trusted endpoint that needs no password.");
+                            if cfg!(windows) && !self.preview && !self.tray_available(){
+                                right.colored_label(GOLD,"Tray unavailable. Minimize will use the taskbar.");
+                            }
                         });
                     }
                     1=>{
@@ -816,6 +828,7 @@ impl App {
                             ui.monospace(l);
                         }
                     }
+                    7=>self.directory.show(ui,&mut self.draft,&root,(idle||online)&&!self.preview,port),
                     _=>{
                         section(ui,"Application updates");
                         help(ui,&format!("Installed version   ·   {VERSION}   ·   Windows x64"));
@@ -1021,14 +1034,19 @@ impl eframe::App for App {
                 line(&p, pos2(30., 72.), pos2(w - 30., 72.), 1., BORDER);
                 p.circle_filled(pos2(w - 256., 36.), 4., color);
                 label(&p, w - 243., 36., status, 12., color);
-                if self.settings {
+                if self.map.open{
+                    self.map.show(ui,w,h,&s,&self.tx,self.preview)
+                }else if self.settings {
                     self.preferences(ui, w, h, &s);
                 } else {
+                    if button(ui,rect(243.,18.,104.,36.),"map","Circuit map",true,false){
+                        self.map.open=true;ctx.request_repaint();
+                    }
                     if let Some(v) = &self.maintenance.update {
                         let title = format!("Update {}", v.tag);
                         if button(
                             ui,
-                            rect(w - 422., 18., 132., 36.),
+                            rect(w - 418., 18., 132., 36.),
                             "update",
                             &title,
                             true,
@@ -1060,7 +1078,7 @@ impl eframe::App for App {
         }
         if self.preview {
             self.frame += 1;
-            if self.frame == 4 || self.frame == 10 {
+            if matches!(self.frame,4|10|16) {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
             }
             if let Some(img) = ctx.input(|i| {
@@ -1074,7 +1092,7 @@ impl eframe::App for App {
                     .iter()
                     .flat_map(|c| c.to_array())
                     .collect::<Vec<_>>();
-                let output = if self.settings {
+                let output = if self.map.open{"circuit.png"}else if self.settings {
                     "preferences.png"
                 } else {
                     "window.png"
@@ -1087,8 +1105,17 @@ impl eframe::App for App {
                     image::ColorType::Rgba8,
                 )
                 .unwrap();
-                if self.settings {
+                if self.map.open{
                     ctx.send_viewport_cmd(ViewportCommand::Close);
+                }else if self.settings {
+                    self.settings=false;self.frame=12;self.map.open=true;
+                    // Isolated UI preview only. Never populate a real session with sample relays.
+                    use deltatorx_core::{Circuit,Hop};
+                    let mut state=self.shared.lock().unwrap();
+                    state.circuits=Arc::new(vec![Circuit{number:42,streams:2,hops:
+                        [("US","Sample entry","192.0.2.3"),("NL","Sample middle","198.51.100.8"),("JP","Sample exit","203.0.113.4")].into_iter()
+                        .map(|(code,name,ip)|Hop{name:name.into(),id:String::new(),country:Some(code.into()),ip:ip.parse().ok()}).collect()}]);
+                    state.phase=Phase::Online;
                 } else {
                     self.edit();
                     self.page = 0;
