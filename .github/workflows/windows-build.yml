@@ -111,7 +111,7 @@ jobs:
           cache: false
       - run: |
           gofmt -w *.go
-          go mod tidy
+          go mod download
           python3 prepare.py
       - uses: actions/upload-artifact@v4
         if: always()
@@ -121,5 +121,5 @@ jobs:
             Desktop/gate/*.go
             Desktop/gate/go.mod
             Desktop/gate/go.sum
-      - run: go test -overlay=build/overlay.json -v -timeout 45s .
-      - run: GOOS=windows GOARCH=amd64 go build -overlay=build/overlay.json .
+      - run: go test -mod=vendor -v -timeout 45s .
+      - run: GOOS=windows GOARCH=amd64 go build -mod=vendor .

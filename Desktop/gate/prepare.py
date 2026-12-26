@@ -5,11 +5,11 @@ import subprocess
 
 out = pathlib.Path("build").resolve()
 out.mkdir(exist_ok=True)
-replace = {}
+
 
 
 def module(name):
-    data = subprocess.check_output(["go", "list", "-m", "-json", name])
+    data = subprocess.check_output(["go", "list", "-mod=readonly", "-m", "-json", name])
     return pathlib.Path(json.loads(data)["Dir"])
 
 
@@ -19,12 +19,11 @@ def adapt(file, changes):
         if source.count(before) != 1:
             raise ValueError(f"{file.name} does not match the pinned SSTP source at {before}")
         source = source.replace(before, after)
-    result = out / file.name
-    result.write_text(source, encoding="utf-8")
-    replace[str(file)] = str(result)
+    file.write_text(source, encoding="utf-8")
 
 
-veepin = module("github.com/xen0bit/veepin")
+subprocess.run(["go", "mod", "vendor"], check=True)
+veepin = pathlib.Path("vendor/github.com/xen0bit/veepin")
 # Keep the library's TLS, SSTP and PPP validation. Substitute only the connected
 # carrier socket and an in-memory layer-3 device. No OS VPN or direct dialer.
 adapt(veepin / "sstp/sstp.go", [
@@ -47,11 +46,10 @@ adapt(veepin / "sstp/server.go", [
     ('type ServerConfig struct {', 'type ServerConfig struct {\n    Device *Device'),
     ('tun, err := dataplane.OpenTUN(cfg.TUNName)', 'tun := cfg.Device\n    if tun == nil { return nil, fmt.Errorf("missing test device") }'),
 ])
-(out / "overlay.json").write_text(json.dumps({"Replace": replace}), encoding="utf-8")
 # Include attribution with both portable and installed builds.
 with (out / "gate-licenses.txt").open("w", encoding="utf-8") as notices:
     for name in sorted(set(subprocess.check_output(
-        ["go", "list", "-deps", "-f", "{{if and .Module (not .Module.Main)}}{{.Module.Path}}{{end}}", "."],
+        ["go", "list", "-mod=readonly", "-deps", "-f", "{{if and .Module (not .Module.Main)}}{{.Module.Path}}{{end}}", "."],
         text=True).split())):
         base = module(name)
         license_file = next(p for p in (base / "LICENSE", base / "COPYING", base / "LICENSE.txt") if p.exists())
