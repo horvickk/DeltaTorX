@@ -160,11 +160,11 @@ android {
 }
 
 // Package the repository snapshot once. Fresh installs can seed even when offline.
+val combinedMemoryDir = layout.buildDirectory.dir("generated/combinedMemory")
 val bundleCombinedMemory = tasks.register<Sync>("bundleCombinedMemory") {
     from(rootProject.file("CombinedMemory.txt"))
-    into(layout.buildDirectory.dir("generated/combinedMemory"))
+    into(combinedMemoryDir)
 }
-android.sourceSets.getByName("main").assets.srcDir(bundleCombinedMemory)
 
 // --- Route lists ---------------------------------------------------------------
 // The Routes screen's geosite:/geoip: entries need data that works offline from
@@ -272,7 +272,11 @@ val fetchGeoLists = tasks.register<FetchGeoListsTask>("fetchGeoLists") {
     outputDir.set(geoAssetsDir)
 }
 
-android.sourceSets.getByName("main").assets.srcDir(fetchGeoLists.map { it.outputDir })
+// Source directories alone do not schedule their producing tasks in AGP.
+android.sourceSets.getByName("main").assets.srcDirs(combinedMemoryDir.get().asFile, geoAssetsDir.get().asFile)
+tasks.named("preBuild") {
+    dependsOn(bundleCombinedMemory, fetchGeoLists)
+}
 
 kotlin {
     compilerOptions {

@@ -52,10 +52,21 @@ jobs:
             fi
           }
 
+          # Check the JUnit output and the generated assets inside each APK.
+          python3 - <<'PYTHON'
+          from pathlib import Path
+          import xml.etree.ElementTree as ET
+          suites = [ET.parse(p).getroot() for p in Path("Android/app/build/test-results/testDebugUnitTest").glob("TEST-*.xml")]
+          assert suites, "Missing unit test results"
+          for suite in suites:
+              print(suite.get("name"), suite.get("tests"), "tests,", suite.get("skipped"), "skipped")
+          PYTHON
+
           # 1. The APK itself.
           find Android/app/build/outputs/apk -name '*.apk' -exec cp {} dist/stage/apk/ \;
           for apk in dist/stage/apk/*.apk; do
             unzip -p "$apk" assets/CombinedMemory.txt | cmp - Android/CombinedMemory.txt
+            unzip -tq "$apk" assets/geo/geosite.dat assets/geo/geoip.dat
             sha256sum "$apk"
           done
 
