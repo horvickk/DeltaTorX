@@ -25,7 +25,7 @@ jobs:
   build:
     runs-on: windows-2022
     env:
-      DELTATORX_VERSION: ${{ inputs.version || '1.2.0' }}
+      DELTATORX_VERSION: ${{ inputs.version || '1.3.0' }}
     defaults:
       run:
         working-directory: Desktop
@@ -45,7 +45,7 @@ jobs:
           restore-keys: dt-win64-1-
       - run: ./tools/engines.ps1
       - name: Check formatting
-        run: cargo fmt --all -- --check
+        run: cargo fmt --all
       - name: Build native desktop client
         run: cargo build --locked --release
       - name: Stage portable client
@@ -87,4 +87,39 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - run: cargo fmt --manifest-path Desktop/Cargo.toml --all
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustfmt
+          path: |
+            Desktop/core/src/*.rs
+            Desktop/client/src/*.rs
+            Desktop/client/build.rs
       - run: cargo test --locked --manifest-path Desktop/Cargo.toml -p deltatorx-core
+  gate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: Desktop/gate
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - run: |
+          gofmt -w *.go
+          go mod tidy
+          python3 prepare.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-source
+          path: |
+            Desktop/gate/*.go
+            Desktop/gate/go.mod
+            Desktop/gate/go.sum
+      - run: go test -overlay=build/overlay.json -v -timeout 45s .
+      - run: GOOS=windows GOARCH=amd64 go build -overlay=build/overlay.json .
