@@ -1,6 +1,24 @@
 # DeltaTorX
 
-DeltaTor is a free Tor client for Android built on one idea: **connecting should
+DeltaTorX runs on **Android** and **Windows x64**. Get the installer, portable
+ZIP or Android APK from [Releases](https://github.com/horvickk/DeltaTorX/releases/latest).
+
+## Windows desktop
+
+![DeltaTorX desktop dashboard](Desktop/screenshots/windows.png)
+
+The Rust client includes Tor and Lyrebird. Connect using Windows system proxy,
+a local SOCKS5 listener or a full TCP tunnel with DNS. The last mode needs
+administrator rights. Choose Automatic to race Direct, obfs4 and Snowflake,
+or select a transport in Settings. Click Test to repeat the latency check.
+
+The [desktop guide](Desktop/README.md) covers the optional SOCKS5 relay, bridge
+settings, routing limits and building from source. The desktop network core is
+tested on Windows and Linux. Published desktop packages currently target Windows.
+
+## Android
+
+The Android app is built on one idea. **Connecting should
 just work, and it should be fast — even on networks that try to block Tor.** Instead of
 gambling on a single bridge, it races several connection methods at the same time, it
 remembers which bridges actually worked for you, and it runs a speed-tuned Tor core with
@@ -8,7 +26,7 @@ multi-path streams.
 
 No account, no registration, no setup: install, tap the ring, you are on Tor.
 
-## What you get
+## Android features
 
 ### A connect that actually happens
 
@@ -110,11 +128,13 @@ Grab the asset you need from the
 
 | Asset | Use it on | Size |
 |---|---|---|
+| `deltatorx-vX.Y.Z-windows-x64-setup.exe` | Windows 10 2004+ or Windows 11 x64, per-user installation | see release |
+| `deltatorx-vX.Y.Z-windows-x64-portable.zip` | Windows x64, extract and open DeltaTorX.exe | see release |
 | `deltatorx-vX.Y.Z-arm64-v8a.apk` | almost every phone and tablet made in the last decade | ~22 MB |
 | `deltatorx-vX.Y.Z-armeabi-v7a.apk` | 32-bit ARM devices | ~22 MB |
 | `deltatorx-vX.Y.Z-universal.apk` | anything else, carries every ABI | ~38 MB |
 
-Requirements: Android 7.0 (API 24) or newer. `x86` Android payloads
+The Android app requires Android 7.0 (API 24) or newer. `x86` Android payloads
 only contain the tunnel component, so the app is meant for real ARM devices, not emulators.
 
 ## Using the app (Android)
@@ -255,11 +275,13 @@ keystore.
 |---|---|---|
 | `android-build.yml` | push to `main`/`android`/`test`, manual | unit tests, debug APK, sources and native symbols as artifacts |
 | `tor-arm64.yml` | manual | rebuild the ARM64 core as a reviewable artifact |
-| `release.yml` | tag `v*`, manual with a tag input or explicit release commit | signed APKs, signature verification, GitHub release |
+| `windows-build.yml` | Windows branch, desktop PR, manual or release | Rust tests on Linux and Windows, installer, portable ZIP and offline package checks |
+| `release.yml` | tag `v*`, manual with a tag input or explicit release commit | verified Android and Windows packages, SHA-256 checksums and GitHub release |
 
 A release from a merge requires both a commit subject of exactly
 `[release] vX.Y.Z` on `main` and a change to the versioned release notes
-in `Android/releases/vX.Y.Z.md`. Ordinary merges only run the debug build.
+in `releases/vX.Y.Z.md`. The legacy `Android/releases/` location is also supported.
+Ordinary merges do not start a release.
 
 Debug builds use `io.horvickk.deltator.debug` and install alongside the release
 with separate settings. Both versions use the same local proxy port by default.

@@ -1,0 +1,78 @@
+name: Build Windows
+on:
+  push:
+    branches: [windows]
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Desktop/**'
+      - '.github/workflows/windows-build.yml'
+      - 'Android/app/src/main/assets/bridges/**'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2022
+    env:
+      DELTATORX_VERSION: ${{ inputs.version || '1.1.0' }}
+    defaults:
+      run:
+        working-directory: Desktop
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            Desktop/target
+            Desktop/cache
+          key: dt-win64-1-${{ hashFiles('Desktop/**/Cargo.toml') }}
+          restore-keys: dt-win64-1-
+      - run: ./tools/engines.ps1
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Build native desktop client
+        run: cargo build --locked --release
+      - name: Stage portable client
+        run: ./tools/stage.ps1
+      - name: Test Rust core and bundled executables offline
+        run: |
+          $env:DTX_TEST_WINDOWS_PROXY = '1'
+          $env:DELTATORX_TEST_ENGINES = (Resolve-Path 'dist/DeltaTorX/engines').Path
+          cargo test --workspace --locked --release -- --nocapture
+      - name: Render the native Windows UI
+        run: ./tools/window.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-preview
+          path: |
+            Desktop/window.png
+            Desktop/preferences.png
+          if-no-files-found: error
+
+      - name: Build installer and portable ZIP
+        run: ./tools/package.ps1 -Version $env:DELTATORX_VERSION
+      - name: Verify install, offline startup and uninstall
+        run: ./tools/smoke.ps1 -Version $env:DELTATORX_VERSION
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deltatorx-windows-x64
+          path: Desktop/dist/release/*
+          if-no-files-found: error
+  portable-core:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --manifest-path Desktop/Cargo.toml -p deltatorx-core
