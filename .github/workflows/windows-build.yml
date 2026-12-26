@@ -1,0 +1,24 @@
+name: Windows source review
+on:
+  push:
+    branches: [windows]
+permissions:
+  contents: read
+jobs:
+  source:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: the-Delta-Kronecker/Delta-Tor
+          ref: e77edc4c727141cbc3f5b95b959dac42d875a664
+          persist-credentials: false
+          sparse-checkout: Windows
+      - run: |
+          test "$(git rev-parse HEAD:Windows)" = 31066bd816e24c17943ee110860c6524ba759c0e
+          git archive -o windows-source.tar HEAD Windows LICENSE
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-source
+          path: windows-source.tar
+          retention-days: 1
