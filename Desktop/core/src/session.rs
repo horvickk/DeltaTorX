@@ -245,7 +245,14 @@ impl Router {
     fn start(host:&impl Host, engines:&Path,root:&Path,cfg:&Profile,port:u16)->io::Result<Self>{
         let elevated=if cfg.mode==Mode::Tunnel{host.elevate(cfg,port)?}else{None};
         let mut handle=if let Some(stream)=elevated{Self::Elevated(stream)}else{
-            fs::write(root.join("route.json"),serde_json::to_vec(&route::configuration(cfg,port,engines)?)?)?;
+            let plan=route::configuration(cfg,port,engines)?;
+            #[cfg(test)]
+            let plan = if cfg.mode==Mode::Tunnel {
+                let mut isolated=plan;
+                crate::isolated_tun(&mut isolated);
+                isolated
+            } else {plan};
+            fs::write(root.join("route.json"),serde_json::to_vec(&plan)?)?;
             Self::Local(launch(host,&engine(engines,"sing-box"),root,&["run","-c","route.json"])?)
         };
         for _ in 0..100{
@@ -613,4 +620,69 @@ pub fn self_test(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
     }
     println!("All profiles and loopback listener verified.");
     Ok(())
+}
+
+/// Optional end-to-end check on a disposable Windows runner. The restricted
+/// adapter routes only the synthetic benchmark subnet, never the default route.
+#[cfg(all(test,windows))]
+#[test]
+#[ignore = "requires a hosted Windows runner and an explicit live test"]
+fn public_route() {
+    assert_eq!(std::env::var("RUNNER_ENVIRONMENT").as_deref(),Ok("github-hosted"));
+    assert_eq!(std::env::var("DTX_LIVE").as_deref(),Ok("1"));
+    struct Runner;
+    impl Host for Runner{
+        fn prepare(&self,_:&mut Process){}
+        fn supervise(&self,_:&Child)->io::Result<Box<dyn Send>>{Ok(Box::new(()))}
+        fn check_mode(&self,mode:Mode)->io::Result<()>{
+            assert_eq!(mode,Mode::Tunnel);
+            Ok(())
+        }
+        fn proxy(&self,_:&Path,_:u16)->io::Result<Box<dyn Send>>{panic!("No system proxy in QA")}
+    }
+    let root=std::env::temp_dir().join(format!("DTX live {}",std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    let dir=root.clone();
+    let engines=PathBuf::from(std::env::var_os("DELTATORX_TEST_ENGINES").unwrap());
+    let (tx,rx)=mpsc::channel();
+    let status=Arc::new(Mutex::new(Snapshot::default()));
+    let output=status.clone();
+    let cfg=Profile{mode:Mode::Tunnel,transport:Transport::Direct,recovery:false,memory:false,
+        port:TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port(),..Default::default()};
+    let worker=thread::spawn(move||run(Runner,engines,dir,rx,output));
+    tx.send(Command::Start(cfg.clone())).unwrap();
+    let start=Instant::now();
+    let mut last=None;
+    let passed=loop{
+        thread::sleep(SECOND);
+        let s=status.lock().unwrap().clone();
+        if last!=s.candidates.first().copied(){
+            last=s.candidates.first().copied();
+            println!("Live Windows route: bootstrap {:?}",last);
+        }
+        if s.phase==Phase::Online{
+            println!("Live Windows route: verified HTTPS and Tor exit in {:?} ms",s.ping_ms);
+            break true;
+        }
+        if s.phase==Phase::Error || start.elapsed()>120*SECOND{
+            println!("Live Windows route: unfinished at {:?}, {}",last,s.message);
+            break false;
+        }
+    };
+    let mut second=false;
+    if passed{
+        let addr=crate::tunnel::resolve("ip.me").unwrap();
+        let reply=crate::probe::system_curl().unwrap()
+            .args(["-q","--noproxy","*","--silent","--max-time","20","--resolve",&format!("ip.me:443:{addr}"),"--output","NUL","--write-out","%{http_code}","https://ip.me/"]).output().unwrap();
+        let code=String::from_utf8_lossy(&reply.stdout);
+        println!("Live Windows route: ip.me returned HTTP {}",code);
+        let repeat=crate::probe::run(&cfg);
+        println!("Live Windows route: repeated HTTPS probe {:?} ms",repeat.as_ref().map(|p|p.ms));
+        second=repeat.is_ok() && reply.status.success() && (code.starts_with('2')||code.starts_with('3'));
+    }
+    let _=tx.send(Command::Stop);
+    drop(tx);
+    worker.join().unwrap();
+    let _=fs::remove_dir_all(root);
+    assert!(passed && second);
 }
