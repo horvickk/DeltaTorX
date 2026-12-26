@@ -51,6 +51,7 @@ pub struct Snapshot {
     pub down_speed:u64,
     pub up_speed:u64,
     pub ip:Option<std::net::IpAddr>,
+    pub country:Option<String>,
     pub log:Arc<Vec<String>>,
 }
 
@@ -94,6 +95,7 @@ impl Drop for ProcessGuard {
 struct Attempt {
     kind: Transport,
     process: ProcessGuard,
+    resolver:Option<ProcessGuard>,
     dir: PathBuf,
     control: Option<Control>,
     percent: u8,
@@ -103,7 +105,34 @@ fn engine(engines: &Path, name: &str) -> PathBuf {
     engines.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
 }
 
-fn configure(cfg: &Profile, kind: Transport, engines: &Path, root: &Path) -> io::Result<PathBuf> {
+// DNSTT is a separate bundled transport, not a Lyrebird plugin. The
+// non-elevated client uses a bundled DoH endpoint and a loopback bridge.
+fn dns_bridge(host:&impl Host,engines:&Path,root:&Path,test_resolver:Option<&str>)->io::Result<(ProcessGuard,String)>{
+    let list=fs::read_to_string(engines.join("bridges/dnstt.txt"))?;
+    let records=list.lines().filter(|l|l.starts_with("dnstt ") && l.contains(" doh=https://")).collect::<Vec<_>>();
+    if records.is_empty(){return Err(invalid("No bundled DNSTT over HTTPS bridges."))}
+    let seed=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos() as usize;
+    let parts=records[seed%records.len()].split_whitespace().collect::<Vec<_>>();
+    let problem=||invalid("Invalid DNSTT bridge.");
+    let fp=parts.get(2).ok_or_else(problem)?;
+    let param=|prefix:&str|parts.iter().find_map(|s|s.strip_prefix(prefix)).ok_or_else(problem);
+    let key=param("pubkey=")?;
+    let domain=param("domain=")?;
+    let doh=param("doh=")?;
+    if fp.len()!=40 || key.len()!=64 || !key.bytes().chain(fp.bytes()).all(|b|b.is_ascii_hexdigit()) ||
+        domain.starts_with('-') || domain.is_empty() || !domain.bytes().all(|b|b.is_ascii_alphanumeric()||b".-".contains(&b)) || !doh.starts_with("https://") {
+        return Err(problem())
+    }
+    let endpoint=TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    fs::write(root.join("bridge.pub"),key)?;
+    let (flag,addr)=if let Some(local)=test_resolver{("-udp",local)}else{("-doh",doh)};
+    let mut helper=launch(host,&engine(engines,"dnstt-client"),root,
+        &[flag,addr,"-pubkey-file","bridge.pub",domain,&endpoint.to_string()])?;
+    wait_for_proxy(&mut helper,endpoint.port())?;
+    Ok((helper,format!("{endpoint} {fp}")))
+}
+
+fn configure(cfg: &Profile, kind: Transport, engines: &Path, root: &Path,local:Option<String>) -> io::Result<PathBuf> {
     let dir = root.join(format!("{kind:?}"));
     fs::create_dir_all(&dir)?;
     for item in ["control.port", "control.cookie"] {
@@ -113,7 +142,7 @@ fn configure(cfg: &Profile, kind: Transport, engines: &Path, root: &Path) -> io:
             }
         }
     }
-    let bridges=crate::bridges::choose(cfg,kind,engines,root);
+    let bridges=local.unwrap_or_else(||crate::bridges::choose(cfg,kind,engines,root));
     fs::write(dir.join("torrc"), torrc(cfg, kind, &dir, &bridges)?)?;
     Ok(dir)
 }
@@ -127,7 +156,11 @@ impl Attempt {
         root: &Path,
         offline: bool,
     ) -> io::Result<Self> {
-        let dir = configure(cfg, kind, engines, root)?;
+        let (resolver,local)=if kind==Transport::Dnstt{
+            let (helper,line)=dns_bridge(host,engines,root,None)?;
+            (Some(helper),Some(line))
+        }else{(None,None)};
+        let dir = configure(cfg, kind, engines, root,local)?;
         let torrc = dir.join("torrc");
         let file = torrc
             .to_str()
@@ -140,6 +173,7 @@ impl Attempt {
         Ok(Self {
             kind,
             process,
+            resolver,
             dir,
             control: None,
             percent: 0,
@@ -147,6 +181,9 @@ impl Attempt {
     }
 
     fn poll(&mut self) -> io::Result<()> {
+        if let Some(p)=&mut self.resolver{
+            if p.child.try_wait()?.is_some(){return Err(io::Error::other("DNSTT stopped."))}
+        }
         if self.process.child.try_wait()?.is_some() {
             return Err(io::Error::other(format!(
                 "{} exited. Check the bridge and engine files.",
@@ -330,9 +367,15 @@ fn session(
                         let mut s=state.lock().unwrap();
                         s.phase=Phase::Online;s.started=Some(Instant::now());s.transport=Some(winner.kind);
                     }
+                    let country=p.ip.and_then(|ip|{
+                        let key=format!("ip-to-country/{ip}");
+                        let response=ctl.query(&format!("GETINFO {key}")).ok()?;
+                        let value=response.lines().next()?.split_once('=')?.1;
+                        (value.len()==2 && value.bytes().all(|c|c.is_ascii_alphabetic())).then(||value.to_ascii_uppercase())
+                    });
                     note(state,cfg,format!("HTTPS check passed in {} ms",p.ms));
                     let mut s=state.lock().unwrap();
-                    s.measuring=false;s.ping_ms=Some(p.ms);s.ip=p.ip;s.message.clear();
+                    s.measuring=false;s.ping_ms=Some(p.ms);s.ip=p.ip;s.country=country;s.message.clear();
                 },
                 Err(e)=>{
                     failures+=1;
@@ -349,7 +392,8 @@ fn session(
             }
         }
         if Instant::now()>=stats{
-            if router.stopped()? || winner.process.child.try_wait()?.is_some(){
+            let resolver_stopped=match &mut winner.resolver{Some(g)=>g.child.try_wait()?.is_some(),None=>false};
+            if resolver_stopped || router.stopped()? || winner.process.child.try_wait()?.is_some(){
                 return Err(io::Error::other("The connection stopped unexpectedly."))
             }
             let (read,written)=ctl.bytes()?;
@@ -476,7 +520,7 @@ pub fn self_test(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
         Transport::Obfs4,
         Transport::WebTunnel,Transport::Vanilla,Transport::Meek,Transport::Combined,Transport::Fresh,
     ] {
-        let dir = configure(&cfg, kind, engines, root)?;
+        let dir = configure(&cfg, kind, engines, root,None)?;
         let check = Process::new(engine(engines, "tor/tor"))
             .current_dir(engines)
             .args(["--verify-config", "-f"])
@@ -508,6 +552,15 @@ pub fn self_test(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
     ctl.query("SIGNAL SHUTDOWN")?;
     drop(tor);
     verify_bridge(host, engines, root)?;
+    let sink=std::net::UdpSocket::bind("127.0.0.1:0")?;
+    let (resolver,local)=dns_bridge(host,engines,root,Some(&sink.local_addr()?.to_string()))?;
+    let profile=configure(&cfg,Transport::Dnstt,engines,root,Some(local))?;
+    let check=Process::new(engine(engines,"tor/tor")).current_dir(engines)
+        .args(["--verify-config","-f"]).arg(profile.join("torrc")).status()?;
+    if !check.success(){return Err(invalid("Invalid DNSTT bridge."))}
+    drop(resolver);
+    drop(sink);
+    println!("DNSTT loopback start and Tor configuration passed.");
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let dummy = listener.local_addr()?.port();
     cfg.port = TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();

@@ -22,6 +22,7 @@ pub enum Transport {
     Custom,
     Vanilla,
     Meek,
+    Dnstt,
     Fresh,
     Combined,
 }
@@ -37,12 +38,13 @@ impl Transport {
             Self::Custom => "Custom bridges",
             Self::Vanilla => "Vanilla",
             Self::Meek => "Meek Lite",
+            Self::Dnstt => "DNSTT",
             Self::Fresh => "Fresh",
             Self::Combined => "Combined",
         }
     }
 
-    pub const RACERS:[Self;6]=[Self::Direct,Self::Obfs4,Self::WebTunnel,Self::Snowflake,Self::Vanilla,Self::Meek];
+    pub const RACERS:[Self;7]=[Self::Direct,Self::Obfs4,Self::WebTunnel,Self::Snowflake,Self::Vanilla,Self::Meek,Self::Dnstt];
 
     pub fn files(self)-> &'static [&'static str]{
         match self {
@@ -107,7 +109,7 @@ impl Profile {
             return Err(invalid("Choose a local port from 1024 to 65535."));
         }
         self.countries()?;
-        if self.racers.is_empty() || self.racers.len()>6 || self.racers.iter().enumerate().any(|(i,t)| !Transport::RACERS.contains(t)||self.racers[..i].contains(t)){
+        if self.racers.is_empty() || self.racers.len()>Transport::RACERS.len() || self.racers.iter().enumerate().any(|(i,t)| !Transport::RACERS.contains(t)||self.racers[..i].contains(t)){
             return Err(invalid("Select at least one Auto transport."));
         }
         if self.transport==Transport::Custom {
@@ -248,7 +250,7 @@ pub(crate) fn torrc(
         Transport::Auto=>return Err(invalid("Choose a concrete transport.")),
         Transport::Custom|Transport::Fresh|Transport::Combined=>"",
         Transport::WebTunnel=>"webtunnel",Transport::Obfs4=>"obfs4",
-        Transport::Snowflake=>"snowflake",Transport::Vanilla=>"vanilla",Transport::Meek=>"meek_lite"
+        Transport::Snowflake=>"snowflake",Transport::Vanilla | Transport::Dnstt=>"vanilla",Transport::Meek=>"meek_lite"
     };
     let source=if transport==Transport::Custom {cfg.custom_bridge.as_str()} else {bridges};
     let mut plugins=std::collections::BTreeSet::new();

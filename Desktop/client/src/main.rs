@@ -107,6 +107,12 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
         native.wgpu_options.desired_maximum_frame_latency=Some(1);
         if let eframe::egui_wgpu::WgpuSetup::CreateNew(device)=&mut native.wgpu_options.wgpu_setup{
             device.power_preference=eframe::wgpu::PowerPreference::LowPower;
+            let make=device.device_descriptor.clone();
+            device.device_descriptor=Arc::new(move|adapter|{
+                let mut descriptor=make(adapter);
+                descriptor.memory_hints=eframe::wgpu::MemoryHints::MemoryUsage;
+                descriptor
+            });
         }
     }
     let result = eframe::run_native(

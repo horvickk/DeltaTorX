@@ -515,7 +515,8 @@ impl App {
         let local = format!("127.0.0.1:{}", if online{self.active_port}else{self.cfg.port});
         if online{
             if let Some(ip)=s.ip{
-                mid(&p,x,cy+207.,&format!("Exit   {ip}"),12.,MUTED);
+                let country=s.country.as_deref().unwrap_or("Exit");
+                mid(&p,x,cy+207.,&format!("{country}   {ip}"),12.,MUTED);
             }
             for (i,speed) in [s.down_speed,s.up_speed].into_iter().enumerate(){
                 label(&p,50.+cell*i as f32,base+85.,&format!("{}/s",bytes(speed)),12.,MUTED);
@@ -610,7 +611,7 @@ impl App {
                             section(left,"Connection");
                             caption(left,"TOR TRANSPORT");
                             ComboBox::from_id_salt("transport").width(left.available_width()-12.).height(340.).selected_text(self.draft.transport.label()).show_ui(left,|ui|{
-                                for k in [Transport::Auto,Transport::Combined,Transport::Fresh,Transport::Direct,Transport::Vanilla,Transport::Obfs4,Transport::WebTunnel,Transport::Snowflake,Transport::Meek,Transport::Custom]{
+                                for k in [Transport::Auto,Transport::Combined,Transport::Fresh,Transport::Direct,Transport::Vanilla,Transport::Obfs4,Transport::WebTunnel,Transport::Snowflake,Transport::Meek,Transport::Dnstt,Transport::Custom]{
                                     ui.selectable_value(&mut self.draft.transport,k,k.label());
                                 }
                             });

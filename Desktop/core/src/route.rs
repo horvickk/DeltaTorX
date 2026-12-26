@@ -100,7 +100,7 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
         );
         rules.insert(0,json!({"inbound":"tunnel","port":53,"action":"hijack-dns"}));
         // The health probe must measure Tor even in an include-only profile.
-        rules.push(json!({"inbound":"tunnel","domain":"check.torproject.org","network":"tcp","action":"route","outbound":last}));
+        rules.push(json!({"inbound":"tunnel","domain":"check.torproject.org","process_name":"curl.exe","network":"tcp","action":"route","outbound":last}));
         if cfg.split!=Split::Off{
             let mut scope=json!({"process_path_regex":processes(cfg)?});
             if cfg.split==Split::Only{scope["invert"]=true.into()}
