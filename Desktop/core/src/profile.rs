@@ -71,10 +71,16 @@ impl Profile {
         if self.port < 1024 {
             return Err(invalid("Choose a local port from 1024 to 65535."));
         }
-        if !self.exit.is_empty() && (self.exit.len() != 2 || !self.exit.bytes().all(|b| b.is_ascii_alphabetic())) {
-            return Err(invalid("Use a two-letter exit country code or leave it empty."));
+        if !self.exit.is_empty()
+            && (self.exit.len() != 2 || !self.exit.bytes().all(|b| b.is_ascii_alphabetic()))
+        {
+            return Err(invalid(
+                "Use a two-letter exit country code or leave it empty.",
+            ));
         }
-        if self.transport == Transport::Custom { bridge_line(&self.custom_bridge)?; }
+        if self.transport == Transport::Custom {
+            bridge_line(&self.custom_bridge)?;
+        }
         self.relay()?;
         Ok(())
     }
@@ -82,49 +88,89 @@ impl Profile {
     /// The optional second SOCKS5 hop is contacted through Tor, never resolved locally.
     pub fn relay(&self) -> io::Result<Option<(&str, u16)>> {
         let s = self.chain.trim();
-        if s.is_empty() { return Ok(None); }
+        if s.is_empty() {
+            return Ok(None);
+        }
         let err = || invalid("Enter a SOCKS5 relay as hostname:port, without credentials.");
         let (host, port) = s.rsplit_once(':').ok_or_else(err)?;
         let port = port.parse::<u16>().map_err(|_| err())?;
-        if port == 0 || host.len() > 253 || host.split('.').any(|part| {
-            part.is_empty() || part.len() > 63 || part.starts_with('-') || part.ends_with('-')
-                || !part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
-        }) { return Err(err()); }
+        if port == 0
+            || host.len() > 253
+            || host.split('.').any(|part| {
+                part.is_empty()
+                    || part.len() > 63
+                    || part.starts_with('-')
+                    || part.ends_with('-')
+                    || !part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            })
+        {
+            return Err(err());
+        }
         Ok(Some((host, port)))
     }
 }
 
 fn bridge_line(raw: &str) -> io::Result<(&str, &str)> {
-    if raw.len() > 4096 || raw.chars().any(|c| c.is_control() || matches!(c, '#' | '\\' | '"')) {
-        return Err(invalid("Use a single bridge line without control characters."));
+    if raw.len() > 4096
+        || raw
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '#' | '\\' | '"'))
+    {
+        return Err(invalid(
+            "Use a single bridge line without control characters.",
+        ));
     }
     let raw = raw.trim();
     let line = raw.strip_prefix("Bridge ").unwrap_or(raw).trim();
     let mut words = line.split_whitespace();
     let kind = words.next().unwrap_or_default();
     if !matches!(kind, "obfs4" | "webtunnel" | "snowflake")
-        || !words.next().is_some_and(|x| x.parse::<std::net::SocketAddr>().is_ok_and(|a| a.port() > 0)) {
-        return Err(invalid("Expected an obfs4, webtunnel or snowflake bridge line."));
+        || !words.next().is_some_and(|x| {
+            x.parse::<std::net::SocketAddr>()
+                .is_ok_and(|a| a.port() > 0)
+        })
+    {
+        return Err(invalid(
+            "Expected an obfs4, webtunnel or snowflake bridge line.",
+        ));
     }
     Ok((kind, line))
 }
 
 fn quote(path: &Path) -> String {
-    format!("\"{}\"", path.to_string_lossy().replace('\\', "/").replace('"', "\\\""))
+    format!(
+        "\"{}\"",
+        path.to_string_lossy()
+            .replace('\\', "/")
+            .replace('"', "\\\"")
+    )
 }
 
 pub(crate) fn torrc(
-    cfg: &Profile, transport: Transport, engines: &Path, bridges: &str,
+    cfg: &Profile,
+    transport: Transport,
+    state: &Path,
+    bridges: &str,
 ) -> io::Result<String> {
     cfg.validate()?;
+    // Keep the process working directory at the bundled engines. Tor splits
+    // transport arguments on spaces. Use a constant relative program path,
+    // even for installations under e.g. C:\Program Files.
     let mut data = String::from(
-        "ClientOnly 1\nDataDirectory .\nAvoidDiskWrites 1\nSocksPort auto\nControlPort auto\nControlPortWriteToFile control.port\nCookieAuthentication 1\nCookieAuthFile control.cookie\nSafeLogging 1\nLog notice stdout\n"
+        "ClientOnly 1\nAvoidDiskWrites 1\nSocksPort auto\nControlPort auto\nCookieAuthentication 1\nSafeLogging 1\nLog notice stdout\nGeoIPFile ./data/geoip\nGeoIPv6File ./data/geoip6\n"
     );
-    for (name, file) in [("GeoIPFile","geoip"),("GeoIPv6File","geoip6")] {
-        data.push_str(&format!("{name} {}\n",quote(&engines.join("data").join(file))));
+    for (name, path) in [
+        ("DataDirectory", state.to_owned()),
+        ("ControlPortWriteToFile", state.join("control.port")),
+        ("CookieAuthFile", state.join("control.cookie")),
+    ] {
+        data.push_str(&format!("{name} {}\n", quote(&path)));
     }
     if !cfg.exit.is_empty() {
-        data.push_str(&format!("ExitNodes {{{}}}\nStrictNodes 0\n", cfg.exit.to_ascii_lowercase()));
+        data.push_str(&format!(
+            "ExitNodes {{{}}}\nStrictNodes 0\n",
+            cfg.exit.to_ascii_lowercase()
+        ));
     }
     let (kind, lines) = match transport {
         Transport::Direct => return Ok(data),
@@ -139,15 +185,25 @@ pub(crate) fn torrc(
                 Transport::WebTunnel => "webtunnel",
                 _ => "snowflake",
             };
-            let lines = bridges.lines().filter_map(|s| bridge_line(s.trim()).ok())
-                .filter_map(|(k, line)| (k == kind).then_some(line)).take(8).collect::<Vec<_>>();
-            if lines.is_empty() { return Err(invalid(format!("No bundled {kind} bridges."))); }
+            let lines = bridges
+                .lines()
+                .filter_map(|s| bridge_line(s.trim()).ok())
+                .filter_map(|(k, line)| (k == kind).then_some(line))
+                .take(8)
+                .collect::<Vec<_>>();
+            if lines.is_empty() {
+                return Err(invalid(format!("No bundled {kind} bridges.")));
+            }
             (kind, lines)
         }
     };
-    let lyrebird = engines.join("tor/pluggable_transports").join(format!("lyrebird{}",std::env::consts::EXE_SUFFIX));
-    data.push_str(&format!("UseBridges 1\nClientTransportPlugin {kind} exec {}\n", quote(&lyrebird)));
-    for line in lines { data.push_str(&format!("Bridge {line}\n")); }
+    data.push_str(&format!(
+        "UseBridges 1\nClientTransportPlugin {kind} exec ./tor/pluggable_transports/lyrebird{}\n",
+        std::env::consts::EXE_SUFFIX
+    ));
+    for line in lines {
+        data.push_str(&format!("Bridge {line}\n"));
+    }
     Ok(data)
 }
 
@@ -156,8 +212,16 @@ mod tests {
     use super::*;
     #[test]
     fn rejects_config_injection() {
-        let mut cfg = Profile { transport: Transport::Custom, ..Default::default() };
-        for s in ["obfs4 1.2.3.4:443\nSocksPort 0.0.0.0:80", "unknown 10.1.1.1:20","webtunnel 1.2.3.4:1\\", ""] {
+        let mut cfg = Profile {
+            transport: Transport::Custom,
+            ..Default::default()
+        };
+        for s in [
+            "obfs4 1.2.3.4:443\nSocksPort 0.0.0.0:80",
+            "unknown 10.1.1.1:20",
+            "webtunnel 1.2.3.4:1\\",
+            "",
+        ] {
             cfg.custom_bridge = s.into();
             assert!(cfg.validate().is_err());
         }
@@ -165,6 +229,8 @@ mod tests {
         cfg.exit = "DE".into();
         let data = torrc(&cfg, Transport::Custom, Path::new("My App"), "").unwrap();
         assert!(data.contains("ExitNodes {de}"));
+        assert!(data.contains("DataDirectory \"My App\""));
+        assert!(data.contains("exec ./tor/pluggable_transports/lyrebird"));
         assert!(data.contains("Bridge obfs4 192.0.2.1:443"));
         assert!(!data.contains("Bridge Bridge "));
         cfg.exit = "de\nLog".into();
@@ -173,21 +239,40 @@ mod tests {
     #[test]
     fn checks_chain_and_port() {
         let mut cfg = Profile::default();
-        for bad in ["relay:0","a:b:9","http://server:80","x@y:12","a..b:8","test:65536"] {
+        for bad in [
+            "relay:0",
+            "a:b:9",
+            "http://server:80",
+            "x@y:12",
+            "a..b:8",
+            "test:65536",
+        ] {
             cfg.chain = bad.to_owned();
             assert!(cfg.validate().is_err());
         }
         cfg.chain = "relay.example:1080".into();
-        assert_eq!(cfg.relay().unwrap(),Some(("relay.example",1080)));
-        cfg.port=0;
+        assert_eq!(cfg.relay().unwrap(), Some(("relay.example", 1080)));
+        cfg.port = 0;
         assert!(cfg.validate().is_err());
     }
     #[test]
     fn uses_only_matching_bridges() {
         let lines = "snowflake 192.0.2.1:80\nobfs4 192.0.2.2:443\nControlPort 0";
-        let text=torrc(&Profile::default(),Transport::Obfs4,Path::new("engine"),lines).unwrap();
+        let text = torrc(
+            &Profile::default(),
+            Transport::Obfs4,
+            Path::new("engine"),
+            lines,
+        )
+        .unwrap();
         assert!(text.contains("Bridge obfs4"));
         assert!(!text.contains("snowflake") && !text.contains("ControlPort 0"));
-        assert!(torrc(&Profile::default(),Transport::WebTunnel,Path::new("."),lines).is_err());
+        assert!(torrc(
+            &Profile::default(),
+            Transport::WebTunnel,
+            Path::new("."),
+            lines
+        )
+        .is_err());
     }
 }
