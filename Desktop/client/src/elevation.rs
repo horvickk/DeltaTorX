@@ -86,7 +86,11 @@ fn launch(cfg: &Profile, tor_port: u16, isolated: bool) -> io::Result<TcpStream>
         stream.read_exact(&mut ready).map_err(|_| {
             io::Error::other("The tunnel helper could not start the routing engine.")
         })?;
-        if ready[0]==3{return Err(io::Error::other("Could not activate Kill Switch. Check Windows Filtering Platform and other VPNs."))}
+        if ready[0] == 3 {
+            return Err(io::Error::other(
+                "Could not activate Kill Switch. Check Windows Filtering Platform and other VPNs.",
+            ));
+        }
         if ready[0] != 1 {
             return Err(io::Error::other(
                 "Check the Wintun adapter and tunnel permissions.",
@@ -126,13 +130,18 @@ pub fn serve(engines: &Path, port: u16, token: u128, isolated: bool) -> io::Resu
     if isolated {
         deltatorx_core::isolated_tun(&mut route);
     }
-    let router=engines.join("sing-box.exe");
-    let protection=if profile.kill_switch && !isolated{
-        match crate::firewall::Guard::arm(&router){
-            Ok(guard)=>Some(guard),
-            Err(err)=>{let _=control.write_all(&[3]);return Err(err)}
+    let router = engines.join("sing-box.exe");
+    let protection = if profile.kill_switch && !isolated {
+        match crate::firewall::Guard::arm(&router) {
+            Ok(guard) => Some(guard),
+            Err(err) => {
+                let _ = control.write_all(&[3]);
+                return Err(err);
+            }
         }
-    }else{None};
+    } else {
+        None
+    };
     let mut cmd = Command::new(&router);
     if profile.economy {
         cmd.env("GOMAXPROCS", "2").env("GOMEMLIMIT", "96MiB");
@@ -154,41 +163,72 @@ pub fn serve(engines: &Path, port: u16, token: u128, isolated: bool) -> io::Resu
         }
     };
     serde_json::to_writer(proc.stdin.take().unwrap(), &route)?;
-    if let Some(guard)=&protection {
-        let start=Instant::now();
-        loop{
-            if proc.try_wait()?.is_some()||start.elapsed()>Duration::from_secs(12){
-               let _=control.write_all(&[3]);return Err(io::Error::other("Wintun was not ready for Kill Switch."))
+    if let Some(guard) = &protection {
+        let start = Instant::now();
+        loop {
+            if proc.try_wait()?.is_some() || start.elapsed() > Duration::from_secs(12) {
+                let _ = control.write_all(&[3]);
+                return Err(io::Error::other("Wintun was not ready for Kill Switch."));
             }
-            if TcpStream::connect_timeout(&([127,0,0,1],profile.port).into(),Duration::from_millis(100)).is_ok() && guard.permit_adapter().is_ok(){break}
+            if TcpStream::connect_timeout(
+                &([127, 0, 0, 1], profile.port).into(),
+                Duration::from_millis(100),
+            )
+            .is_ok()
+                && guard.permit_adapter().is_ok()
+            {
+                break;
+            }
             thread::sleep(Duration::from_millis(100))
         }
     }
     control.write_all(&[1])?;
     control.set_read_timeout(Some(Duration::from_secs(1)))?;
-    let mut running=Some(group);
-    let mut clean=false;
+    let mut running = Some(group);
+    let mut clean = false;
     loop {
-        let mut cmd=[0;1];
+        let mut cmd = [0; 1];
         match control.read(&mut cmd) {
-            Ok(1) if cmd[0]==1=>{clean=true;break}
-            Ok(1) if cmd[0]==2 && protection.is_some()=>{drop(running.take());}
-            Err(e) if matches!(e.kind(),io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => {}
+            Ok(1) if cmd[0] == 1 => {
+                clean = true;
+                break;
+            }
+            Ok(1) if cmd[0] == 2 && protection.is_some() => {
+                drop(running.take());
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) => {}
             _ => break,
         }
-        if running.is_some() && proc.try_wait()?.is_some(){
-            if protection.is_none(){break}
+        if running.is_some() && proc.try_wait()?.is_some() {
+            if protection.is_none() {
+                break;
+            }
             drop(running.take());
-            if control.write_all(&[2]).is_err(){break}
+            if control.write_all(&[2]).is_err() {
+                break;
+            }
         }
     }
     drop(running);
     let _ = proc.wait();
     if protection.is_some() && !clean {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW,MB_ICONWARNING,MB_SETFOREGROUND};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            MessageBoxW, MB_ICONWARNING, MB_SETFOREGROUND,
+        };
         let msg="DeltaTorX closed unexpectedly. Kill Switch is blocking traffic. Press OK to restore your normal connection.\0".encode_utf16().collect::<Vec<_>>();
-        let title="DeltaTorX Kill Switch\0".encode_utf16().collect::<Vec<_>>();
-        unsafe{MessageBoxW(std::ptr::null_mut(),msg.as_ptr(),title.as_ptr(),MB_ICONWARNING|MB_SETFOREGROUND);}
+        let title = "DeltaTorX Kill Switch\0".encode_utf16().collect::<Vec<_>>();
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                msg.as_ptr(),
+                title.as_ptr(),
+                MB_ICONWARNING | MB_SETFOREGROUND,
+            );
+        }
     }
     drop(protection);
     Ok(())

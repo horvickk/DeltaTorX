@@ -1,9 +1,9 @@
 //! Network and session logic shared by desktop front ends.
 pub mod bridges;
-mod control;
 mod circuit;
+mod control;
 pub mod gate;
-pub use circuit::{Circuit,Hop};
+pub use circuit::{Circuit, Hop};
 mod loopback;
 pub mod probe;
 mod profile;
