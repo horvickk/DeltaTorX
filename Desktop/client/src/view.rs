@@ -1,6 +1,6 @@
 use crate::{Command,Profile,Snapshot,VERSION};
 use deltatorx_core::{Mode,Phase,Transport};
-use eframe::egui::{self,*,Color32 as C};
+use eframe::egui::{*,Color32 as C};
 use std::f32::consts::{PI, TAU};
 use std::path::PathBuf;
 use std::sync::{mpsc::Sender,Arc,Mutex};
@@ -26,7 +26,7 @@ fn mid(p:&Painter,x:f32,y:f32,s:&str,size:f32,c:C) {
 fn line(p:&Painter,a:Pos2,b:Pos2,width:f32,c:C){p.line_segment([a,b],Stroke::new(width,c));}
 fn panel(p:&Painter,r:Rect,radius:u8,fill:C,edge:C){
     p.rect_filled(r,radius,fill);
-    p.rect_stroke(r,radius,Stroke::new(1.,edge),StrokeKind::Inside);
+    p.rect_stroke(r,radius,Stroke::new(1.0_f32,edge),StrokeKind::Inside);
 }
 fn click(ui:&mut Ui,r:Rect,id:&str,enabled:bool)->Response{
     let response=ui.interact(r,ui.id().with(id),if enabled{Sense::click()}else{Sense::hover()});
@@ -87,7 +87,7 @@ impl App {
         visuals.override_text_color=Some(WHITE);
         visuals.selection.bg_fill=C::from_rgb(83,68,156);
         visuals.extreme_bg_color=C::from_rgb(9,12,22);
-        visuals.widgets.inactive.bg_stroke=Stroke::new(1.,BORDER);
+        visuals.widgets.inactive.bg_stroke=Stroke::new(1.0_f32,BORDER);
         cc.egui_ctx.set_visuals(visuals);
         Self{cfg:settings.clone(),draft:settings.clone(),port:settings.port.to_string(),settings:false,file,tx,shared,error:String::new(),copied:None,preview,frame:0}
     }
@@ -139,25 +139,25 @@ impl App {
             let c=pos2(start+29.,r.center().y);
             match mode {
                 Mode::System=>{
-                    p.rect_stroke(Rect::from_center_size(c-vec2(0.,2.),vec2(22.,15.)),3,Stroke::new(1.7,col),StrokeKind::Inside);
+                    p.rect_stroke(Rect::from_center_size(c-vec2(0.,2.),vec2(22.,15.)),3,Stroke::new(1.7_f32,col),StrokeKind::Inside);
                     line(&p,c+vec2(0.,5.),c+vec2(0.,9.),1.8,col);
                     line(&p,c+vec2(-6.,9.),c+vec2(6.,9.),1.8,col);
                 }
                 Mode::Tunnel=>{
                     let points=[(0.,-11.),(10.,-7.),(9.,3.),(6.,7.),(0.,11.),(-6.,7.),(-9.,3.),(-10.,-7.),(0.,-11.)];
-                    p.add(Shape::line(points.iter().map(|(x,y)|c+vec2(*x,*y)).collect(),Stroke::new(1.8,col)));
+                    p.add(Shape::line(points.iter().map(|(x,y)|c+vec2(*x,*y)).collect(),Stroke::new(1.8_f32,col)));
                     p.circle_filled(c,2.4,col);
                 }
                 Mode::Socks=>{
                     for x in [-8.,0.,8.] {
-                        p.circle_stroke(c+vec2(x,0.),2.5,Stroke::new(1.6,col));
+                        p.circle_stroke(c+vec2(x,0.),2.5,Stroke::new(1.6_f32,col));
                     }
                 }
             }
             label(&p,start+55.,c.y-10.,name,17.,WHITE);
             label(&p,start+55.,c.y+12.,desc,13.,MUTED);
             let radio=pos2(r.right()-24.,c.y);
-            p.circle_stroke(radio,8.,Stroke::new(1.5,col));
+            p.circle_stroke(radio,8.,Stroke::new(1.5_f32,col));
             if selected{p.circle_filled(radio,4.5,col);}
             if idle && hit.clicked() {
                 let mut next=self.cfg.clone();
@@ -194,13 +194,13 @@ impl App {
             line(&p,center+v*102.,center+v*(if i%5==0{111.}else{106.}),1.6,color);
         }
         p.circle_filled(center,89.,if power.hovered(){C::from_rgb(37,36,64)}else{C::from_rgb(21,23,39)});
-        p.circle_stroke(center,89.,Stroke::new(2.,accent.gamma_multiply(0.45)));
+        p.circle_stroke(center,89.,Stroke::new(2.0_f32,accent.gamma_multiply(0.45)));
         if pending {
             let t=ui.input(|i|i.time) as f32;
             arc(&p,center,89.,t*3.,1.4,4.,accent);
             mid(&p,x,cy,&format!("{max}%"),32.,accent);
         } else {
-            p.circle_stroke(center,81.,Stroke::new(1.,accent.gamma_multiply(0.17)));
+            p.circle_stroke(center,81.,Stroke::new(1.0_f32,accent.gamma_multiply(0.17)));
             arc(&p,center,34.,-PI/2.+0.52,TAU-1.04,6.,accent);
             line(&p,center-vec2(0.,42.),center-vec2(0.,6.),6.,accent);
         }
@@ -346,15 +346,16 @@ impl eframe::App for App {
         });
         if self.preview {
             self.frame+=1;
-            if self.frame==4{
+            if self.frame==4 || self.frame==10{
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
             }
             if let Some(img)=ctx.input(|i|i.events.iter().find_map(|e|match e{
                 Event::Screenshot{image,..}=>Some(image.clone()), _=>None,
             })){
                 let bytes=img.pixels.iter().flat_map(|c|c.to_array()).collect::<Vec<_>>();
-                image::save_buffer("window.png",&bytes,img.size[0] as u32,img.size[1] as u32,image::ColorType::Rgba8).unwrap();
-                ctx.send_viewport_cmd(ViewportCommand::Close);
+                let output=if self.settings{"preferences.png"}else{"window.png"};
+                image::save_buffer(output,&bytes,img.size[0] as u32,img.size[1] as u32,image::ColorType::Rgba8).unwrap();
+                if self.settings {ctx.send_viewport_cmd(ViewportCommand::Close);} else {self.edit();self.draft.transport=Transport::Custom;self.frame=6;}
             }
             ctx.request_repaint();
         }else{
