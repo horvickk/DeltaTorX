@@ -5,6 +5,17 @@
     <string name="channel_vpn_status_desc">Shows current DeltaTor connection status</string>
     <string name="channel_updates">DeltaTor Updates</string>
     <string name="channel_updates_desc">Alerts when a new DeltaTor release is published</string>
+    <string name="chain_intro_title">When to use Proxy Chain</string>
+    <string name="chain_intro_body">Proxy Chain sends traffic through Tor and then a public VPN Gate server. It can help when a service rejects Tor exits. The extra hop may slow down your connection.</string>
+    <string name="chain_loading">Loading servers…</string>
+    <string name="chain_load_error">Could not load the server list</string>
+    <string name="chain_cached">Showing saved servers. Tap to retry the update.</string>
+    <string name="chain_retry">Try again</string>
+    <string name="chain_failed">Unreachable</string>
+    <string name="chain_testing">TESTING %1$d/%2$d</string>
+    <string name="ping_measuring">PING …</string>
+    <string name="ping_result">PING %1$d ms</string>
+    <string name="ping_unavailable">PING N/A</string>
     <!--
       Adaptive icon background. This is the dark navy sampled from the source
       artwork itself (RGB 5,9,26), not an approximate dark grey. It has to be

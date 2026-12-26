@@ -113,6 +113,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -334,28 +335,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-/**
- * The ProXY CHAIN warning: what the chain is for, and what it costs, in the
- * three languages the app speaks. Kept to three sentences on purpose; the
- * NoticeDialog lays each block out in its own direction. File-level so the
- * composables can reach it.
- */
-private fun chainIntroNoticeBlocks(): List<AppState.NoticeBlock> = listOf(
-    AppState.NoticeBlock(
-        lead = "فقط برای سرویس‌هایی مثل جمنای",
-        text = "این قابلیت فقط برای دسترسی به سرویس‌هایی مانند جمنای است که از طریق تور در دسترس نیستند. سرعت اتصال را کم می‌کند؛ فقط در صورت نیاز استفاده کنید.",
-        rtl = true
-    ),
-    AppState.NoticeBlock(
-        lead = "Only for services like Gemini",
-        text = "This feature exists to reach services like Gemini that Tor cannot access. It slows the connection down; use it only when you need it."
-    ),
-    AppState.NoticeBlock(
-        lead = "Только для сервисов вроде Gemini",
-        text = "Эта функция нужна для доступа к сервисам вроде Gemini, которые через Tor недоступны. Она замедляет соединение — пользуйтесь ею только когда нужно."
-    )
-)
-
 // ---------------------------------------------------------------------------
 // DeltaTor — a bold, glassy VPN interface: layered ambient glow, an animated
 // power ring that always floats dead-center, live stat cards and a bridge
@@ -462,9 +441,7 @@ private fun MainScreen(
     }
 
     val connecting = state.connecting || chain.status == AppState.ChainStatus.CONNECTING
-    // While the chain is in flight the plain VPN state is empty on purpose --
-    // its interface was torn down before the SSTP negotiation -- so without
-    // folding the chain in here the ring would read OFFLINE over a live chain.
+    // After handoff the chain owns the interface and the plain VPN state is reset.
     val connected = state.connected || chain.status == AppState.ChainStatus.CONNECTED
     val torRunning = state.torRunning
     val scAnimated by animateColorAsState(sc, tween(450), label = "stateColor")
@@ -512,6 +489,9 @@ private fun MainScreen(
         )
     }
 
+    LaunchedEffect(state.connected, state.socksEndpoint) {
+        if (!state.connected && state.socksEndpoint.isEmpty()) showChainSheet = false
+    }
     if (showChainSheet) {
         ProxyChainSheet(
             onClose = { showChainSheet = false },
@@ -599,10 +579,19 @@ private fun MainScreen(
                 connected = connected,
                 reconnecting = state.reconnecting,
                 stopping = state.stopping,
-                transport = state.transport,
+                transport = when {
+                    chain.status == AppState.ChainStatus.CONNECTED -> "PROXY CHAIN"
+                    state.socksEndpoint.isNotEmpty() -> "SOCKS5"
+                    else -> state.transport
+                },
+                ping = when {
+                    chain.status == AppState.ChainStatus.CONNECTED -> pingLabel(chain.pingMs)
+                    state.connected || state.socksEndpoint.isNotEmpty() -> pingLabel(state.pingMs)
+                    else -> null
+                },
                 peak = peakPct(state.connecting, state.torRunning, state.transports),
                 sc = scAnimated,
-                hasError = state.error != null || chain.status == AppState.ChainStatus.FAILED,
+                hasError = state.error != null,
                 modifier = Modifier.align(Alignment.Center).offset(y = (-112).dp)
             )
 
@@ -613,7 +602,7 @@ private fun MainScreen(
                 glyphColor = glyphColor(connecting, connected, state.stopping),
                 progress = ringProgressOf(state),
                 connecting = connecting,
-                enabled = !state.stopping,
+                enabled = !state.stopping && chain.status != AppState.ChainStatus.STOPPING,
                 onClick = onPrimary
             )
 
@@ -635,14 +624,15 @@ private fun MainScreen(
                 onPrimary = onPrimary,
                 onStopVpn = onStopVpn,
                 onDisconnect = onDisconnect,
-                // The card's tap never jumps straight to the list: it first
-                // raises the three-language warning, and the sheet follows
-                // wherever that dialog is dismissed.
+                // Explain the extra hop before opening the server list.
                 onOpenChain = {
                     AppState.postNoticeBlocks(
                         AppState.NoticeKind.ChainIntro,
                         "",
-                        chainIntroNoticeBlocks()
+                        listOf(AppState.NoticeBlock(
+                            lead = context.getString(R.string.chain_intro_title),
+                            text = context.getString(R.string.chain_intro_body)
+                        ))
                     )
                 },
                 modifier = Modifier.align(Alignment.BottomCenter)
@@ -1420,7 +1410,6 @@ private fun stateColor(
         AppState.ChainStatus.CONNECTING -> return DeltaTor.Amber
         AppState.ChainStatus.STOPPING -> return DeltaTor.Amber
         AppState.ChainStatus.CONNECTED -> return DeltaTor.Green
-        AppState.ChainStatus.FAILED -> return DeltaTor.Red
         else -> {}
     }
     return when {
@@ -1504,13 +1493,20 @@ private fun wordFor(
     else -> "OFFLINE"
 }
 
+@Composable
+private fun pingLabel(ms: Long?): String = when {
+    ms == null -> stringResource(R.string.ping_measuring)
+    ms < 0 -> stringResource(R.string.ping_unavailable)
+    else -> stringResource(R.string.ping_result, ms)
+}
+
 private fun sublineFor(
     connecting: Boolean,
     torRunning: Boolean,
-    connected: Boolean,
     reconnecting: Boolean,
     stopping: Boolean,
     transport: String,
+    ping: String?,
     peak: Int,
     hasError: Boolean
 ): String = when {
@@ -1518,7 +1514,7 @@ private fun sublineFor(
     hasError -> "BOOTSTRAP FAILED"
     connecting -> "TUNNEL BOOTSTRAPPING \u00b7 $peak%"
     reconnecting -> "RESTORING THE TUNNEL"
-    connected -> "${transport.uppercase()} \u00b7 GATEWAY ACTIVE"
+    ping != null -> "${transport.uppercase()} \u00b7 $ping"
     torRunning -> "TOR RUNNING \u00b7 VPN PAUSED"
     else -> "YOUR PRIVATE GATEWAY"
 }
@@ -1705,13 +1701,14 @@ private fun StateBlock(
     reconnecting: Boolean,
     stopping: Boolean,
     transport: String,
+    ping: String?,
     peak: Int,
     sc: Color,
     hasError: Boolean,
     modifier: Modifier = Modifier
 ) {
     val word = wordFor(connecting, torRunning, connected, reconnecting, stopping, hasError)
-    val sub = sublineFor(connecting, torRunning, connected, reconnecting, stopping, transport, peak, hasError)
+    val sub = sublineFor(connecting, torRunning, reconnecting, stopping, transport, ping, peak, hasError)
     val subColor by animateColorAsState(
         when {
             stopping || reconnecting -> DeltaTor.AmberLight
@@ -1750,7 +1747,8 @@ private fun StateBlock(
                 letterSpacing = 1.4.sp,
                 fontWeight = FontWeight.Bold
             ),
-            color = subColor
+            color = subColor,
+            textAlign = TextAlign.Center
         )
     }
 }
@@ -1958,7 +1956,7 @@ private fun BottomPanel(
                         // Same dispatch the ring already resolves: ending the
                         // chain, with the plain Tor VPN restored afterwards.
                         onPrimary()
-                    } else {
+                    } else if (chain.status != AppState.ChainStatus.STOPPING && state.connected && !state.reconnecting) {
                         onOpenChain()
                     }
                 },
@@ -2095,8 +2093,7 @@ private fun ProxyChainCard(
         // the host stays out of the card until the tunnel is actually live.
         AppState.ChainStatus.CONNECTING -> "connecting\u2026"
         AppState.ChainStatus.CONNECTED ->
-            if (chain.urlMs >= 0) "on \u00b7 ${chain.urlMs}ms \u2014 tap to disconnect"
-            else "on \u2014 tap to disconnect"
+            "on \u00b7 " + pingLabel(chain.pingMs) + " \u2014 tap to disconnect"
         AppState.ChainStatus.STOPPING -> "stopping the chain\u2026"
         AppState.ChainStatus.FAILED ->
             if (chain.message.isNotBlank()) chain.message else "failed \u00b7 back on Tor"
@@ -2174,13 +2171,12 @@ private fun ProxyChainSheet(
     val chain by AppState.chainState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var search by remember { mutableStateOf("") }
-
-    // The sheet is composed fresh on every open: an empty list means no fetch
-    // has landed yet (first run, or the background one failed), so one is
-    // kicked off right here instead of leaving the user with an empty sheet.
+    val failed by ProxyChainManager.fetchFailed.collectAsStateWithLifecycle()
+    val running = chain.testTotal >= 0
+    var initialLoad by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
-        if (list.servers.isEmpty()) ProxyChainManager.updateNow(context)
+        ProxyChainManager.refresh(context.applicationContext)
+        initialLoad = false
     }
 
     ModalBottomSheet(
@@ -2216,19 +2212,19 @@ private fun ProxyChainSheet(
                 // No frame, no pill: the test trigger is just its word, in the
                 // app's accent, and it dims while a probe is already running.
                 Text(
-                    if (ProxyChainManager.testing) "TESTING\u2026" else "TEST",
+                    if (running) stringResource(R.string.chain_testing, chain.tested, chain.testTotal) else "TEST",
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = 1.2.sp
                     ),
                     color = when {
-                        ProxyChainManager.testing -> DeltaTor.Amber
+                        running -> DeltaTor.Amber
                         list.servers.isNotEmpty() -> DeltaTor.Accent
                         else -> DeltaTor.Muted
                     },
                     modifier = Modifier
                         .clickable(
-                            enabled = !ProxyChainManager.testing && list.servers.isNotEmpty()
+                            enabled = !running && list.servers.isNotEmpty()
                         ) {
                             scope.launch { ProxyChainManager.testAll() }
                         }
@@ -2238,16 +2234,21 @@ private fun ProxyChainSheet(
 
             Spacer(Modifier.height(10.dp))
 
-            // The live test needs no bar and no caption any more: the pill above
-            // keeps its accent while probing, and the rows themselves keep
-            // filling in milliseconds as each server answers.
-            val running = chain.testTotal >= 0
-
-            // Country groups, driven by whatever the last fetch declared: each
-            // group keeps the file's order, the fastest servers first, and
-            // the header is drawn from the country facts still attached to the
-            // rows themselves.
-            val groups = list.servers.groupBy { it.countryCode }
+            if (failed && !fetching && list.servers.isNotEmpty()) {
+                Text(
+                    stringResource(R.string.chain_cached),
+                    color = DeltaTor.Amber,
+                    style = MaterialTheme.typography.labelSmall,
+                    modifier = Modifier.clickable {
+                        scope.launch { ProxyChainManager.refresh(context.applicationContext, force = true) }
+                    }.padding(vertical = 8.dp)
+                )
+            }
+            val groups = remember(list.servers) {
+                list.servers.groupBy { it.countryCode }.mapValues { (_, rows) ->
+                    rows.sortedBy { if (it.tested) it.delayMs else Long.MAX_VALUE }
+                }
+            }
             if (list.servers.isEmpty()) {
                 // Fetch states, in the space the list itself will occupy once
                 // it lands: a spinner while the request is in flight, and a
@@ -2259,7 +2260,7 @@ private fun ProxyChainSheet(
                     contentAlignment = Alignment.Center
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (fetching) {
+                        if (initialLoad || fetching) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(28.dp),
                                 color = DeltaTor.Accent,
@@ -2267,28 +2268,26 @@ private fun ProxyChainSheet(
                             )
                             Spacer(Modifier.height(14.dp))
                             Text(
-                                "در حال دریافت سرورها\u2026",
+                                stringResource(R.string.chain_loading),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = DeltaTor.Muted
                             )
                         } else {
                             Text(
-                                "دریافت لیست سرورها ناموفق بود",
+                                stringResource(R.string.chain_load_error),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = DeltaTor.Muted
                             )
                             Spacer(Modifier.height(10.dp))
                             Text(
-                                "تلاش دوباره",
-                                // No letterSpacing here: spacing breaks the
-                                // joined letterforms of Persian script.
+                                stringResource(R.string.chain_retry),
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontWeight = FontWeight.Bold
                                 ),
                                 color = DeltaTor.Accent,
                                 modifier = Modifier
                                     .clickable {
-                                        scope.launch { ProxyChainManager.updateNow(context) }
+                                        scope.launch { ProxyChainManager.refresh(context.applicationContext, force = true) }
                                     }
                                     .padding(horizontal = 12.dp, vertical = 6.dp)
                             )
@@ -2351,6 +2350,7 @@ private fun ChainServerRow(
         Text(
             when {
                 server.tested -> "${server.delayMs} ms"
+                server.failed -> stringResource(R.string.chain_failed)
                 testRunning -> "\u2026"
                 else -> "\u2014"
             },

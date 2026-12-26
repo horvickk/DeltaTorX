@@ -10,16 +10,20 @@ import kittoku.osc.SharedBridge
 import kittoku.osc.SstpMode
 import kittoku.osc.SstpParams
 import kittoku.osc.control.Controller
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
-import java.net.Socket
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicBoolean
 
 
@@ -83,7 +87,7 @@ class SstpChainEngine(private val service: TorVpnService) {
                 host = host,
                 port = port,
                 message = "",
-                urlMs = -1,
+                pingMs = null,
                 tested = -1,
                 testTotal = -1
             )
@@ -92,6 +96,8 @@ class SstpChainEngine(private val service: TorVpnService) {
         job = scope.launch {
             try {
                 runPolicy(host, port)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e(TAG, "chain policy crashed", e)
                 if (!deliberate.get()) {
@@ -104,14 +110,18 @@ class SstpChainEngine(private val service: TorVpnService) {
                 restoreOnEnd = true
                 deliberate.set(false)
                 running.set(false)
-                if (restore) {
+                if (!isActive) {
+                    // A service shutdown must never reopen the plain VPN.
+                } else if (restore) {
                     service.onChainStoppedByUser()
                 } else if (next != null) {
                     // The old loop has fully ended; the new one starts from
                     // here without ever touching the Tor VPN underneath.
                     start(next.first, next.second)
                 } else {
-                    AppState.updateChain { AppState.ChainState() }
+                    AppState.updateChain {
+                        if (it.status == AppState.ChainStatus.FAILED) it else AppState.ChainState()
+                    }
                 }
             }
         }
@@ -165,6 +175,8 @@ class SstpChainEngine(private val service: TorVpnService) {
 
     /** The whole service is going down; no politebye message is needed. */
     fun shutdown() {
+        restoreOnEnd = false
+        pendingSwitch = null
         deliberate.set(true)
         try {
             controller?.kill(null)
@@ -188,7 +200,7 @@ class SstpChainEngine(private val service: TorVpnService) {
 
                 val message = if (attempt == 1) "" else "attempt $attempt/$RETRIES_PER_HOST"
                 setChain {
-                    it.copy(status = AppState.ChainStatus.CONNECTING, host = candidate.first, port = candidate.second, message = message)
+                    it.copy(status = AppState.ChainStatus.CONNECTING, host = candidate.first, port = candidate.second, message = message, pingMs = null)
                 }
                 Log.i(TAG, "chain attempt ${candidate.first}:${candidate.second} $message")
 
@@ -209,10 +221,11 @@ class SstpChainEngine(private val service: TorVpnService) {
                 }
 
                 if (deliberate.get()) return
-                delay(RETRY_DELAY_MS)
+                if (attempt < RETRIES_PER_HOST) {
+                    setChain { it.copy(status = AppState.ChainStatus.CONNECTING, pingMs = null, message = "retrying…") }
+                    delay(RETRY_DELAY_MS)
+                }
             }
-
-            setChain { it.copy(message = "next server…") }
         }
 
         if (deliberate.get()) return
@@ -244,6 +257,7 @@ class SstpChainEngine(private val service: TorVpnService) {
         val ended = CompletableDeferred<String>()
         var lastLog = ""
 
+        val torPort = TorSocksBridge.activeTorPort() ?: return Outcome(false, "Tor is not running")
         val sessionScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val bridge = SharedBridge(
             params = SstpParams(
@@ -251,7 +265,7 @@ class SstpChainEngine(private val service: TorVpnService) {
                 hostname = host,
                 port = port,
                 proxyHostname = "127.0.0.1",
-                proxyPort = Config.proxyPort,
+                proxyPort = torPort,
                 username = VPN_GATE_USER,
                 password = VPN_GATE_PASS,
                 doVerifyCert = Config.chainVerifyTlsCert,
@@ -271,36 +285,41 @@ class SstpChainEngine(private val service: TorVpnService) {
             onNegotiated = { negotiated.complete(Unit) }
         )
 
-        // launchJobMain is not a suspend call: the session starts immediately
-        // on the bridge's own scope.
-        Controller(bridge).also {
-            it.launchJobMain()
-            controller = it
-        }
-
+        val session = Controller(bridge)
+        controller = session
         try {
-            // Whichever comes first: a working tunnel or the session's death.
-            select<Unit> {
-                negotiated.onAwait { }
-                ended.onAwait { }
-            }
+            if (deliberate.get()) return Outcome(false, "cancelled")
+            session.launchJobMain()
+            val ready = withTimeoutOrNull(45_000L) {
+                select<Boolean> {
+                    negotiated.onAwait { true }
+                    ended.onAwait { false }
+                }
+            } ?: return Outcome(false, "negotiation timed out")
 
-            if (!negotiated.isCompleted) {
-                return Outcome(false, ended.await().ifBlank { "no answer from $host:$port" })
-            }
-
-            setChain { it.copy(status = AppState.ChainStatus.CONNECTED, host = host, port = port, message = "") }
+            if (!ready) return Outcome(false, ended.await().ifBlank { "no answer from $host:$port" })
             service.onChainEstablished(host, port)
+            if (deliberate.get() || ended.isCompleted) return Outcome(true, lastLog)
+            setChain { it.copy(status = AppState.ChainStatus.CONNECTED, host = host, port = port, message = "") }
 
-            // Hold until the tunnel drops for any reason (echo timeout, abort,
-            // network loss), then report back to the retry policy.
-            val dropLog = ended.await()
-            return Outcome(true, dropLog)
+            // The app itself is excluded from the TUN. Echo over this exact session
+            // instead of hoping a URL request finds the right VPN network.
+            sessionScope.launch {
+                val ping = session.measurePing()
+                if (isActive && controller === session && !deliberate.get() && !ended.isCompleted) {
+                    setChain { if (it.status == AppState.ChainStatus.CONNECTED) it.copy(pingMs = ping) else it }
+                }
+            }
+            return Outcome(true, ended.await())
         } finally {
             controller = null
-            // kill() runs its cleanup on the session scope, and onSessionEnded
-            // fires after the terminals are closed, so ending first is safe.
-            sessionScope.cancel()
+            withContext(NonCancellable) {
+                if (!ended.isCompleted) {
+                    session.kill()
+                    withTimeoutOrNull(2_000L) { ended.await() }
+                }
+                sessionScope.cancel()
+            }
         }
     }
 

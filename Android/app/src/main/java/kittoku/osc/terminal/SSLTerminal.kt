@@ -53,7 +53,7 @@ private const val PROXY_CONNECT_TIMEOUT = 20_000
 internal class SSLTerminal(private val bridge: SharedBridge) {
     private val mutex = Mutex()
 
-    private var socket: Socket? = null
+    @Volatile private var socket: Socket? = null
     private lateinit var socketInputStream: InputStream
     private lateinit var socketOutputStream: OutputStream
     private lateinit var inboundBuffer: ByteBuffer
@@ -172,14 +172,16 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
         engine = sslContext.createSSLEngine(sslHostname, sslPort)
         engine.useClientMode = true
 
-        socket = Socket().also {
-            it.connect(
-                InetSocketAddress(bridge.params.proxyHostname, bridge.params.proxyPort),
-                PROXY_CONNECT_TIMEOUT
-            )
-            socketInputStream = it.getInputStream()
-            socketOutputStream = it.getOutputStream()
-        }
+        // Publish the socket before a blocking operation so cancellation can close it.
+        val transport = Socket()
+        socket = transport
+        transport.soTimeout = SSL_REQUEST_INTERVAL.toInt()
+        transport.connect(
+            InetSocketAddress(bridge.params.proxyHostname, bridge.params.proxyPort),
+            PROXY_CONNECT_TIMEOUT
+        )
+        socketInputStream = transport.getInputStream()
+        socketOutputStream = transport.getOutputStream()
 
         if (!establishProxy()) {
             return false
@@ -226,6 +228,7 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
 
     private suspend fun startSSLHandshake() {
         val tempBuffer = ByteBuffer.allocate(0)
+        val handshakeBuffer = ByteBuffer.allocate(getApplicationBufferSize()).also { it.limit(0) }
 
         engine.beginHandshake()
 
@@ -241,15 +244,17 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
                 }
 
                 SSLEngineResult.HandshakeStatus.NEED_UNWRAP -> {
-                    val result = receive(tempBuffer)
+                    val result = receive(handshakeBuffer)
                     if (result.handshakeStatus == SSLEngineResult.HandshakeStatus.FINISHED) {
                         break
                     }
                 }
 
-                else -> {
-                    throw NotImplementedError(engine.handshakeStatus.name)
+                SSLEngineResult.HandshakeStatus.NEED_TASK -> {
+                    while (true) (engine.delegatedTask ?: break).run()
                 }
+                SSLEngineResult.HandshakeStatus.NOT_HANDSHAKING -> break
+                else -> throw IOException("Unexpected TLS handshake state " + engine.handshakeStatus)
             }
         }
     }
@@ -272,12 +277,13 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
         buffer.position(0)
         buffer.limit(0)
 
-        var response = ""
+        val response = StringBuilder()
         outer@ while (true) {
             receive(buffer)
 
             for (i in 0 until buffer.remaining()) {
-                response += buffer.get().toIntAsUByte().toChar()
+                if (response.length >= 16_384) throw IOException("SSTP headers too large")
+                response.append(buffer.get().toIntAsUByte().toChar())
 
                 if (response.endsWith(HTTP_SUFFIX)) {
                     break@outer
@@ -285,11 +291,13 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
             }
         }
 
-        if (!response.split(HTTP_DELIMITER)[0].contains("200")) {
-            return fatal(Where.SSL, Result.ERR_UNEXPECTED_MESSAGE, response.split(HTTP_DELIMITER)[0])
+        val status = response.toString().substringBefore(HTTP_DELIMITER)
+        if (status.split(' ').getOrNull(1) != "200") {
+            return fatal(Where.SSL, Result.ERR_UNEXPECTED_MESSAGE, status)
         }
 
-        socket!!.soTimeout = 1_000
+        // Return control to the SSTP/PPP timers during idle periods.
+        socket!!.soTimeout = 5_000
         bridge.protect(socket)
         return true
     }
@@ -326,6 +334,7 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
                     buffer.limit(buffer.position())
                     buffer.position(startPayload)
 
+                    if (startPayload == 0) throw IOException("TLS plaintext exceeds receive buffer")
                     buffer.slide()
                 }
 
@@ -334,6 +343,7 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
                     buffer.position(startPayload)
 
                     inboundBuffer.slide()
+                    if (inboundBuffer.capacityAfterLimit == 0) throw IOException("TLS record too large")
 
                     try {
                         val readSize = socketInputStream.read(
@@ -342,12 +352,17 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
                             inboundBuffer.capacityAfterLimit
                         )
 
+                        if (readSize < 0) throw IOException("SSTP peer closed the connection")
                         inboundBuffer.limit(inboundBuffer.limit() + readSize)
-                    } catch (_: SocketTimeoutException) { }
+                    } catch (_: SocketTimeoutException) {
+                        // Both buffers are back in read mode. Let IncomingManager
+                        // run its timers instead of spinning inside receive forever.
+                        return result
+                    }
                 }
 
                 else -> {
-                    throw NotImplementedError(result.status.name)
+                    throw IOException("TLS engine: " + result.status)
                 }
             }
         }
@@ -367,7 +382,7 @@ internal class SSLTerminal(private val bridge: SharedBridge) {
 
                 result = engine.wrap(buffer, outboundBuffer)
                 if (result.status != SSLEngineResult.Status.OK) {
-                    throw NotImplementedError(result.status.name)
+                    throw IOException("TLS engine: " + result.status)
                 }
 
                 socketOutputStream.write(

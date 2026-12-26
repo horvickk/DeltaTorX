@@ -32,8 +32,8 @@ jobs:
       - name: Make gradlew executable
         run: chmod +x Android/gradlew
 
-      - name: Build debug APK
-        run: ./Android/gradlew -p Android assembleDebug --no-daemon
+      - name: Run unit tests and build debug APK
+        run: ./Android/gradlew -p Android testDebugUnitTest assembleDebug --no-daemon
 
       - name: Package the three artifacts
         run: |

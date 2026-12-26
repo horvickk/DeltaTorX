@@ -33,7 +33,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -151,6 +153,7 @@ class TorVpnService : VpnService() {
          * the device up to redraw numbers that had not changed.
          */
         private const val STATS_INTERVAL_IDLE_MS = 5_000L
+        private const val STATS_INTERVAL_SCREEN_OFF_MS = 15_000L
 
         /**
          * Backstop for the CPU lock, not the way it normally ends. The lock is
@@ -767,6 +770,7 @@ class TorVpnService : VpnService() {
                     error = null,
                     transports = mapOf(w.name to 100),
                     connectedAtMillis = System.currentTimeMillis(),
+                    pingMs = null,
                     socksEndpoint = endpoint
                 )
             }
@@ -778,12 +782,11 @@ class TorVpnService : VpnService() {
             quietProbes = 0
             bytesAtLastProbe = 0L
             startExitLocator(proxyHost, proxyPort)
+            linkWatchJob?.cancel()
+            linkWatchJob = serviceScope.launch { measureTunnel() }
             Log.i(TAG, "Proxy mode ready. Winner: ${w.name}, SOCKS5 at $endpoint")
             Log.endSession("proxy ready via ${w.name}")
-            // No stats poller and no link watch: both read bytes off the tunnel,
-            // which does not exist here, so they would spin on a null handle and
-            // paint nothing. The exit lookup above still works, because it talks
-            // to Tor over SOCKS rather than through the tunnel.
+            // A proxy has no TUN traffic counters. Only run the initial ping.
             return
         }
 
@@ -814,10 +817,15 @@ class TorVpnService : VpnService() {
             return
         }
 
+        // The Tor runner survives a VPN pause or a chain. Those paths previously
+        // left vpnStarted false, so the next teardown skipped its state reset.
+        AppState.markStarted()
         AppState.update {
             it.copy(
                 connecting = false,
                 connected = true,
+                transport = w.name,
+                pingMs = null,
                 reconnecting = false,
                 error = null,
                 transports = mapOf(w.name to 100),
@@ -960,7 +968,7 @@ class TorVpnService : VpnService() {
     // ------------------------------------------------------------------
 
     /** Live when a chain engine exists; [SstpChainEngine.isActive] is the truth. */
-    private var chainEngine: SstpChainEngine? = null
+    @Volatile private var chainEngine: SstpChainEngine? = null
 
     private fun getChainEngine(): SstpChainEngine {
         var engine = chainEngine
@@ -971,38 +979,22 @@ class TorVpnService : VpnService() {
         return engine
     }
 
-    /**
-     * A config was tapped in the sheet.
-     *
-     * Whatever VPN interface the service currently holds - Tor's tun2socks one
-     * or an older chain - is given up first, because Android allows only one.
-     * Tor itself is deliberately untouched: the chain dials through its SOCKS
-     * bridge, so the engines underneath stay exactly as bootstrapped.
-     */
+    /** Keep the working Tor TUN until Android establishes the new SSTP interface. */
     private fun chainConnect(host: String, port: Int) {
-        if (host.isBlank()) {
-            Log.w(TAG, "chain connect without a host; ignoring")
+        val state = AppState.state.value
+        if (!VpnGateDirectory.valid(host, port) || state.stopping || state.reconnecting ||
+            recovering.get() || !TorSocksBridge.isRunning()
+        ) return
+        val engine = getChainEngine()
+        if (engine.isActive) {
+            engine.switchTo(host, port)
             return
         }
-        if (AppState.state.value.stopping) {
-            Log.i(TAG, "Ignoring chain connect: a stop is tearing the cores down")
-            return
-        }
-        if (!TorSocksBridge.isRunning()) {
-            Log.w(TAG, "chain connect without a Tor bridge; ignoring")
-            return
-        }
-        serviceScope.launch {
-            val engine = getChainEngine()
-            if (engine.isActive) {
-                // Another config tapped while connected: a switch, not a stop.
-                engine.switchTo(host, port)
-                return@launch
-            }
-            Log.i(TAG, "chain connect: $host:$port via SOCKS 127.0.0.1:${Config.proxyPort}")
-            teardownVpn()
-            engine.start(host, port)
-        }
+        if (!state.connected && state.socksEndpoint.isEmpty()) return
+        statsJob?.cancel()
+        linkWatchJob?.cancel()
+        exitLocatorJob?.cancel()
+        engine.start(host, port)
     }
 
     private fun chainDisconnect() {
@@ -1022,15 +1014,11 @@ class TorVpnService : VpnService() {
 
     /** The chain's tunnel is carrying packets: the interface is ours now. */
     fun onChainEstablished(host: String, port: Int) {
+        // The chain's Builder.establish() has already replaced the plain TUN.
+        // Release only the old interface and its native reader.
+        if (vpnInterface != null) teardownVpn()
         if (!AppState.vpnStarted) AppState.markStarted()
         Log.i(TAG, "chain established: $host:$port")
-        // The one number a probe cannot predict: what the live chain does with
-        // a real HTTP request. Best effort; -1 means it was not measurable.
-        serviceScope.launch {
-            val ms = ProxyChainManager.measureChainUrl()
-            AppState.updateChain { it.copy(urlMs = ms) }
-            onChainStateChanged()
-        }
     }
 
     /**
@@ -1041,7 +1029,7 @@ class TorVpnService : VpnService() {
     fun onChainExhausted(reason: String) {
         Log.w(TAG, "chain exhausted: $reason — restoring plain Tor VPN")
         AppState.updateChain {
-            it.copy(status = AppState.ChainStatus.FAILED, message = "back to Tor: $reason")
+            it.copy(status = AppState.ChainStatus.FAILED, message = "chain failed · back on Tor", pingMs = null)
         }
         restoreTorVpn()
     }
@@ -1064,13 +1052,21 @@ class TorVpnService : VpnService() {
      */
     private fun restoreTorVpn() {
         serviceScope.launch {
-            if (AppState.vpnStarted) AppState.markStopped()
+            if (AppState.state.value.stopping || chainEngine == null) return@launch
             val w = activeRunner
             if (w == null || !w.isReady() || !TorSocksBridge.isRunning()) {
                 Log.i(TAG, "chain restore: engines not reusable, running a full connect")
+                teardown()
                 connect()
+            } else if (vpnInterface != null && HevSocks5Tunnel.isRunning()) {
+                // Initial negotiation was cancelled or failed before the handoff.
+                startStatsPolling()
+                startLinkWatch()
+                if (AppState.state.value.exitIp.isBlank()) startExitLocator("127.0.0.1", Config.proxyPort)
+                onUnderlyingNetworkChanged()
             } else {
                 Log.i(TAG, "chain restore: establishing the VPN on the live engines")
+                if (AppState.vpnStarted) AppState.markStopped()
                 AppState.update {
                     it.copy(
                         stopping = false,
@@ -1106,7 +1102,7 @@ class TorVpnService : VpnService() {
             )
             AppState.ChainStatus.CONNECTED -> updateNotification(
                 "DeltaTor · chain → ${chain.host}" +
-                    (if (chain.urlMs >= 0) " · ${chain.urlMs}ms" else ""),
+                    (chain.pingMs?.takeIf { it >= 0 }?.let { " · $it ms" } ?: ""),
                 progress = false,
                 progressValue = 0
             )
@@ -1332,6 +1328,7 @@ class TorVpnService : VpnService() {
         statsJob?.cancel()
         lastRenderedText = ""
         statsJob = serviceScope.launch {
+            val power = getSystemService(POWER_SERVICE) as PowerManager
             var lastTx = 0L
             var lastRx = 0L
             var lastTime = 0L
@@ -1342,33 +1339,36 @@ class TorVpnService : VpnService() {
                     continue
                 }
 
-                val now = System.currentTimeMillis()
-                val dtSeconds = ((now - lastTime).coerceAtLeast(1000) / 1000f).coerceAtLeast(0.001f)
-                val upSpeed = if (lastTime > 0) (stats.txBytes - lastTx).toFloat() / dtSeconds else 0f
-                val downSpeed = if (lastTime > 0) (stats.rxBytes - lastRx).toFloat() / dtSeconds else 0f
+                val now = SystemClock.elapsedRealtime()
+                val dtSeconds = (now - lastTime).coerceAtLeast(1L) / 1000f
+                val upSpeed = if (lastTime > 0) (stats.txBytes - lastTx).coerceAtLeast(0L) / dtSeconds else 0f
+                val downSpeed = if (lastTime > 0) (stats.rxBytes - lastRx).coerceAtLeast(0L) / dtSeconds else 0f
                 val moving = stats.txBytes != lastTx || stats.rxBytes != lastRx
                 lastTx = stats.txBytes
                 lastRx = stats.rxBytes
                 lastTime = now
 
-                AppState.update {
-                    it.copy(
-                        txBytes = stats.txBytes,
-                        rxBytes = stats.rxBytes,
-                        txSpeed = upSpeed,
-                        rxSpeed = downSpeed
-                    )
+                val state = AppState.state.value
+                if (moving || state.txSpeed != 0f || state.rxSpeed != 0f || lastRenderedText.isEmpty()) {
+                    AppState.update {
+                        it.copy(
+                            txBytes = stats.txBytes,
+                            rxBytes = stats.rxBytes,
+                            txSpeed = upSpeed,
+                            rxSpeed = downSpeed
+                        )
+                    }
+                    val text = trafficText(upSpeed, downSpeed, stats.txBytes, stats.rxBytes)
+                    if (!state.reconnecting && text != lastRenderedText) {
+                        notifyTraffic(text)
+                        lastRenderedText = text
+                    }
                 }
-
-                // Reconnecting is what the user is watching, so it keeps the fast
-                // cadence; a still tunnel has nothing to hurry.
-                val busy = moving || AppState.state.value.reconnecting
-                val text = trafficText(upSpeed, downSpeed, stats.txBytes, stats.rxBytes)
-                if (busy || text != lastRenderedText) {
-                    notifyTraffic(text)
-                    lastRenderedText = text
-                }
-                delay(if (busy) STATS_INTERVAL_BUSY_MS else STATS_INTERVAL_IDLE_MS)
+                delay(when {
+                    !power.isInteractive -> STATS_INTERVAL_SCREEN_OFF_MS
+                    moving -> STATS_INTERVAL_BUSY_MS
+                    else -> STATS_INTERVAL_IDLE_MS
+                })
             }
         }
     }
@@ -1457,13 +1457,18 @@ class TorVpnService : VpnService() {
         registerNetworkCallback()
         linkWatchJob?.cancel()
         linkWatchJob = serviceScope.launch {
+            failedProbes = 0
+            deadSince = 0L
+            var first = true
             while (isActive) {
                 val before = AppState.state.value
                 // A healthy tunnel is only checked now and then, since the probe
                 // is a real (if tiny) request through Tor; a link that is down or
                 // already failing is watched closely.
                 val urgent = before.reconnecting || !linkUp || failedProbes > 0
-                delay(if (urgent) PROBE_INTERVAL_MS else healthyInterval())
+                // Measure immediately on connect, then reuse the existing health checks.
+                if (!first) delay(if (urgent) PROBE_INTERVAL_MS else healthyInterval())
+                first = false
 
                 val state = AppState.state.value
                 if (!state.connected || recovering.get()) continue
@@ -1481,7 +1486,7 @@ class TorVpnService : VpnService() {
                 val carried = bytes != bytesAtLastProbe
                 bytesAtLastProbe = bytes
 
-                when (probeTunnelUsable()) {
+                when (measureTunnel()) {
                     ProbeResult.Ok -> {
                         deadSince = 0
                         failedProbes = 0
@@ -1494,18 +1499,19 @@ class TorVpnService : VpnService() {
                         continue
                     }
                     // Tor is talking and said no. A busy exit or a destination
-                    // that refuses port 80 is not a dead transport, and killing
+                    // that refuses port 443 is not a dead transport, and killing
                     // the runner over it is how a working connection ended up
                     // rebuilding itself every few seconds.
                     ProbeResult.Live -> {
+                        deadSince = 0
                         failedProbes = 0
-                        quietProbes = 0
+                        quietProbes = if (carried) 0 else quietProbes + 1
                         continue
                     }
                     ProbeResult.Dead -> quietProbes = 0
                 }
 
-                val since = System.currentTimeMillis()
+                val since = SystemClock.elapsedRealtime()
                 if (deadSince == 0L) deadSince = since
                 failedProbes++
                 val deadForMs = since - deadSince
@@ -1522,7 +1528,7 @@ class TorVpnService : VpnService() {
 
                 failedProbes = 0
                 deadSince = 0
-                if (since - lastRecoveryAt < PROBE_RECOVERY_COOLDOWN_MS) {
+                if (lastRecoveryAt != 0L && since - lastRecoveryAt < PROBE_RECOVERY_COOLDOWN_MS) {
                     Log.i(
                         TAG,
                         "Not rebuilding ${activeRunner?.name} again so soon, " +
@@ -1532,6 +1538,7 @@ class TorVpnService : VpnService() {
                 }
                 lastRecoveryAt = since
                 recoverTransport()
+                first = true
             }
         }
     }
@@ -1551,80 +1558,35 @@ class TorVpnService : VpnService() {
         else -> PROBE_INTERVAL_IDLE_MS
     }
 
-    /**
-     * Ask the live tunnel whether Tor can still complete a request.
-     *
-     * A SOCKS5 CONNECT to a fixed address is the honest test: the reply only
-     * turns into 0x00 once Tor has a built circuit, and the socket is closed
-     * right after, so a probe costs one circuit check and no payload. Bootstrap
-     * percentage cannot be used for this, it is printed once and never revoked
-     * when the network disappears.
-     *
-     * Three outcomes, not two, because they say different things and the caller
-     * acts on the difference:
-     *  - ok: Tor reached the destination. The tunnel is doing its job.
-     *  - live: Tor answered SOCKS5 but not with 0x00. That is a rejection, not a
-     *    corpse: a busy exit refusing port 80, or a destination that does not
-     *    answer. Treating it as a dead link is what made the whole connection
-     *    flap over an exit that dislikes the probe.
-     *  - dead: no SOCKS5 answer at all. Either the bridge never spoke, or Tor
-     *    never answered within the timeout because it had no circuit. Only this
-     *    is a real reason to rebuild, and even this one only after [probeGraceMs]
-     *    has passed, because a circuit that is being built right now looks
-     *    exactly the same from out here.
-     *
-     * The ok answer is the one that is not written down. A probe every twenty
-     * seconds or slower saying "still fine" is noise in a log the user reads to
-     * find out what went wrong, and it is the only message this loop would ever
-     * produce on a connection that never goes wrong.
-     */
-    private fun probeTunnelUsable(): ProbeResult {
-        var stage = "connect"
-        // Tor's own SOCKS port, not the app's bridge: with routing on, the bridge
-        // answers a CONNECT before it has asked Tor anything (it has to read the
-        // client's first bytes to route), so a probe through it always said ok,
-        // even with Tor dead. The bridge itself is checked on its own.
-        if (!TorSocksBridge.isClientHealthy()) {
-            return logProbe("bridge listener is down", ProbeResult.Dead)
-        }
-        val torPort = activeRunner?.torSocksPort
-            ?: return logProbe("no active transport", ProbeResult.Dead)
-        return try {
-            Socket().use { s ->
-                stage = "tor socks"
-                s.connect(InetSocketAddress("127.0.0.1", torPort), PROBE_TIMEOUT_MS)
-                s.soTimeout = PROBE_TIMEOUT_MS
-                val out = s.getOutputStream()
-                val input = s.getInputStream()
-                out.write(byteArrayOf(0x05, 0x01, 0x00)) // greeting, no auth
-                out.flush()
-                val version = input.read()
-                val method = input.read()
-                if (version != 0x05 || method != 0x00) {
-                    return logProbe("Tor rejected greeting: $version/$method", ProbeResult.Dead)
+    /** A refusal means Tor answered. Only silence or a broken protocol counts as dead. */
+    private suspend fun measureTunnel(): ProbeResult {
+        val session = AppState.state.value.connectedAtMillis
+        val runner = activeRunner
+        val started = SystemClock.elapsedRealtime()
+        val result = when {
+            !TorSocksBridge.isClientHealthy() -> logProbe("bridge listener is down", ProbeResult.Dead)
+            runner == null -> logProbe("no active transport", ProbeResult.Dead)
+            else -> try {
+                // The routing bridge can acknowledge before connecting. Ask Tor itself.
+                Socket().use { socket ->
+                    socket.connect(InetSocketAddress("127.0.0.1", runner.torSocksPort), PROBE_TIMEOUT_MS)
+                    socket.soTimeout = PROBE_TIMEOUT_MS
+                    val reply = TorProbe.connect(socket.getInputStream(), socket.getOutputStream())
+                    if (reply == 0) ProbeResult.Ok else logProbe("Tor refused CONNECT: $reply", ProbeResult.Live)
                 }
-                stage = "tor"
-                // CONNECT 1.1.1.1:80, then close without sending a byte.
-                out.write(byteArrayOf(0x05, 0x01, 0x00, 0x01, 1, 1, 1, 1, 0x00, 0x50))
-                out.flush()
-                val reply = input.read()
-                if (reply == 0x00) {
-                    return ProbeResult.Ok
-                } else if (reply < 0) {
-                    logProbe("Tor closed without answering", ProbeResult.Dead)
-                } else {
-                    logProbe(
-                        "Tor answered 0x%02x, the destination refused it".format(reply),
-                        ProbeResult.Live
-                    )
-                }
+            } catch (e: Exception) {
+                logProbe("Tor did not answer: " + e.message, ProbeResult.Dead)
             }
-        } catch (e: Exception) {
-            // No SOCKS5 answer at all. Named, because the difference between
-            // "the bridge would not take the connection" and "Tor never
-            // answered" is the difference between fixing the app and fixing Tor.
-            logProbe("no answer at $stage: ${e.message}", ProbeResult.Dead)
         }
+        // A blocking socket can finish after the user disconnected or changed mode.
+        currentCoroutineContext().ensureActive()
+        val ms = if (result == ProbeResult.Ok) SystemClock.elapsedRealtime() - started else -1L
+        AppState.update {
+            if (it.connectedAtMillis == session && activeRunner === runner &&
+                (it.connected || it.socksEndpoint.isNotEmpty()) && !it.stopping
+            ) it.copy(pingMs = ms) else it
+        }
+        return result
     }
 
     private fun logProbe(detail: String, result: ProbeResult): ProbeResult {
@@ -1697,6 +1659,7 @@ class TorVpnService : VpnService() {
                 it.copy(
                     transports = mapOf(winner.name to 100),
                     transport = winner.name,
+                    pingMs = null,
                     reconnecting = false
                 )
             }
@@ -1745,11 +1708,12 @@ class TorVpnService : VpnService() {
             return
         }
         Log.w(TAG, "Reconnecting: $reason")
-        AppState.update { it.copy(reconnecting = true) }
+        AppState.update { it.copy(reconnecting = true, pingMs = null) }
         updateNotification("Reconnecting\u2026", progress = false, progressValue = 0)
     }
 
     private fun clearReconnecting() {
+        lastRenderedText = ""
         AppState.update { it.copy(reconnecting = false) }
     }
 
@@ -1899,6 +1863,7 @@ class TorVpnService : VpnService() {
                 val tries = if (selected.isEmpty()) 1 else 6
                 for (attempt in 1..tries) {
                     val info = ExitLocator.locate(this@TorVpnService, proxyHost, proxyPort, timeoutMs = 8_000)
+                    ensureActive()
                     if (info == null) {
                         Log.w("ExitNode", "location probe attempt $attempt/$tries failed (no traffic yet?)")
                     } else {
@@ -2072,6 +2037,8 @@ class TorVpnService : VpnService() {
         quietProbes = 0
         bytesAtLastProbe = 0L
         unregisterNetworkCallback()
+        networkCheckJob?.cancel()
+        networkCheckJob = null
         try { HevSocks5Tunnel.stop() } catch (_: Exception) {}
         try { vpnInterface?.close() } catch (_: Exception) {}
         vpnInterface = null
@@ -2083,7 +2050,9 @@ class TorVpnService : VpnService() {
     private fun teardown() {
         // A live chain owns the interface teardown is about to replace, and the
         // chain's engines must not outlive the service that dialled them.
-        chainEngine?.shutdown()
+        val chain = chainEngine
+        chainEngine = null
+        chain?.shutdown()
         teardownVpn()
         try { TorSocksBridge.stop() } catch (_: Exception) {}
         // Blocks until every Tor/lyrebird process is really gone and the ports are
