@@ -126,7 +126,7 @@ fn wait_for_proxy(process:&mut ProcessGuard,port:u16) -> io::Result<()> {
 fn session(host:&impl Host, engines:&Path, root:&Path, cfg:Profile, commands:&Receiver<Command>, state:&Status) ->io::Result<()>{
     cfg.validate()?;
     host.check_mode(cfg.mode)?;
-    let reservation=TcpListener::bind(([127,0,0,1],cfg.port)).map_err(|_|invalid(format!("Port {} is busy. Change it in Settings.",cfg.port)))?;
+    let reservation=TcpListener::bind((std::net::Ipv4Addr::LOCALHOST,cfg.port)).map_err(|_|invalid(format!("Port {} is busy. Change it in Settings.",cfg.port)))?;
     let mut attempts=Vec::new();
     let mut failure=invalid("No available transports.");
     for kind in cfg.transport.candidates(){

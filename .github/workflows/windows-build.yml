@@ -31,6 +31,8 @@ jobs:
             Desktop/target
             Desktop/cache
           key: dt-win64-1-${{ hashFiles('Desktop/**/Cargo.toml') }}
+          restore-keys: dt-win64-1-
+      - run: cargo generate-lockfile
       - run: ./tools/engines.ps1
       - name: Format Rust sources
         run: cargo fmt --all
@@ -41,6 +43,7 @@ jobs:
             Desktop/core/src
             Desktop/client/src
             Desktop/client/build.rs
+            Desktop/Cargo.lock
           retention-days: 1
       - name: Build native desktop client
         run: cargo build --locked --release
