@@ -3,6 +3,8 @@ name: Release
 on:
   push:
     tags: [ 'v*' ]
+    branches: [ main ]
+    paths: [ 'Android/releases/v*.md' ]
   workflow_dispatch:
     inputs:
       tag:
@@ -20,6 +22,10 @@ permissions:
 
 jobs:
   release:
+    # Main releases require both versioned notes and an explicit commit subject.
+    if: >-
+      github.event_name == 'workflow_dispatch' || github.ref_type == 'tag' ||
+      (github.ref == 'refs/heads/main' && startsWith(github.event.head_commit.message, '[release] v'))
     runs-on: ubuntu-latest
 
     steps:
@@ -65,6 +71,14 @@ jobs:
             TAG="$INPUT_TAG"
           elif [ "${GITHUB_REF_TYPE:-}" = "tag" ]; then
             TAG="$GITHUB_REF_NAME"
+          elif [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main ]]; then
+            subject="$(git log -1 --format=%s "$GITHUB_SHA")"
+            if [[ ! "$subject" =~ ^\[release\]\ (v[0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+              echo "::error::Use the exact commit subject [release] vMAJOR.MINOR.PATCH"
+              exit 1
+            fi
+            TAG="${BASH_REMATCH[1]}"
+            test -s "Android/releases/$TAG.md" || { echo "::error::Missing notes for $TAG"; exit 1; }
           else
             echo "::error::no tag given, and this run is not a tag push."
             echo "::error::re-dispatch with a tag input such as v2.1.0, or push a v* tag."
@@ -74,10 +88,13 @@ jobs:
           # Check the shape before the tag is pushed. A tag is permanent and
           # public, so "create it and let a later step complain" is the wrong
           # order: it leaves a junk tag behind for every bad input.
-          case "$TAG" in
-            v[0-9]*.[0-9]*.[0-9]*) ;;
-            *) echo "::error::tag '$TAG' is not vMAJOR.MINOR.PATCH, e.g. v2.1.0"; exit 1 ;;
-          esac
+          if [[ ! "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]?)\.(0|[1-9][0-9]?)([-+][0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid release version"
+            exit 1
+          fi
+          if test -s "Android/releases/$TAG.md"; then
+            echo "notes=Android/releases/$TAG.md" >> "$GITHUB_OUTPUT"
+          fi
 
           # Peel both sides to commits before comparing. An annotated tag makes
           # refs/tags/$TAG a *tag object*, whose SHA is not the SHA of the
@@ -101,8 +118,8 @@ jobs:
               exit 1
             fi
           else
-            git tag "$TAG" "$GITHUB_SHA"
-            git push origin "$TAG"
+            # Reserve no new public tag until its APKs are built and verified.
+            echo "create=true" >> "$GITHUB_OUTPUT"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
@@ -188,7 +205,8 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEYSTORE_STORE_TYPE: ${{ secrets.ANDROID_KEYSTORE_STORE_TYPE }}
-        run: ./Android/gradlew -p Android assembleRelease --no-daemon -PdeltatorVersion=${{ steps.version.outputs.version }}
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: ./Android/gradlew -p Android testDebugUnitTest assembleRelease --no-daemon "-PdeltatorVersion=$APP_VERSION"
 
       - name: Collect per-ABI release APKs
         env:
@@ -363,9 +381,16 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
 
+      - name: Tag the verified commit
+        if: steps.tag.outputs.create == 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: git push origin "$GITHUB_SHA:refs/tags/$TAG"
+
       - name: Publish GitHub release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.tag.outputs.tag }}
+          body_path: ${{ steps.tag.outputs.notes }}
           files: dist/*.apk
           generate_release_notes: true

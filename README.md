@@ -255,7 +255,11 @@ keystore.
 |---|---|---|
 | `android-build.yml` | push to `main`/`android`/`test`, manual | unit tests, debug APK, sources and native symbols as artifacts |
 | `tor-arm64.yml` | manual | rebuild the ARM64 core as a reviewable artifact |
-| `release.yml` | tag `v*`, manual with a tag input | signed APKs, signature verification, GitHub release |
+| `release.yml` | tag `v*`, manual with a tag input or explicit release commit | signed APKs, signature verification, GitHub release |
+
+A release from a merge requires both a commit subject of exactly
+`[release] vX.Y.Z` on `main` and a change to the versioned release notes
+in `Android/releases/vX.Y.Z.md`. Ordinary merges only run the debug build.
 
 Debug builds use `io.horvickk.deltator.debug` and install alongside the release
 with separate settings. Both versions use the same local proxy port by default.
