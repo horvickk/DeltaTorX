@@ -112,6 +112,7 @@ android {
             signingConfig = signingConfigs.findByName("release")
         }
         debug {
+            applicationIdSuffix = ".debug"
             isMinifyEnabled = false
         }
     }
@@ -157,6 +158,13 @@ android {
         }
     }
 }
+
+// Package the repository snapshot once. Fresh installs can seed even when offline.
+val bundleCombinedMemory = tasks.register<Sync>("bundleCombinedMemory") {
+    from(rootProject.file("CombinedMemory.txt"))
+    into(layout.buildDirectory.dir("generated/combinedMemory"))
+}
+android.sourceSets.getByName("main").assets.srcDir(bundleCombinedMemory)
 
 // --- Route lists ---------------------------------------------------------------
 // The Routes screen's geosite:/geoip: entries need data that works offline from

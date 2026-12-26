@@ -83,16 +83,17 @@ that still gets through on heavily filtered networks.
 - **Exit country, live** — pick any countries; the app steers even *existing* circuits
   over the control port, so you can change country without reconnecting, and it verifies
   the real exit IP afterwards and shows the country and address.
-- **Proxy chain over VPN Gate** — add a second hop: Tor → SSTP → a public VPN Gate server
-  → internet, with a country-sorted server list, live latency tests of every server, and
-  automatic fallback to the next best server — never to a dead connection.
+- **Connection latency** — the home screen shows a TCP connect time through Tor.
+  For an active Proxy Chain it shows the round-trip time to the SSTP server instead.
+- **Proxy chain over VPN Gate** — choose a public SSTP server by country, test the
+  available servers on demand and fall back to another server if the selected one fails.
 - **Split tunneling** — per installed app: through the tunnel, or bypass.
 - **Proxy-only mode** — no VPN interface: Tor runs and any SOCKS5-capable app points at
   the endpoint shown on screen.
 - **Bridges under your control** — lists refresh daily from
-  [Delta-Kronecker/Tor-Bridges-Collector](https://github.com/Delta-Kronecker/Tor-Bridges-Collector)
+  [OnionHop-Bridges-Collector](https://github.com/center2055/OnionHop-Bridges-Collector)
   with a bundled offline copy, per-mode bridge stats, and a zip export of the working
-  list to move a known-good setup to another device.
+  list to move a known-good setup to another device. DNSTT uses the bundled list.
 - **Built-in updater** — checks for new releases, downloads in the background with a
   progress banner, and installs by itself; no browser needed. The build downloads the route lists from runetfreedom (`fetchGeoLists`), so it
 needs network access.
@@ -158,7 +159,7 @@ bridge a runner provened, including in races it lost, is kept), it is stored per
 with a success count, in a bounded pool (300 per transport; runners draw 150 lines,
 memory takes the newest fifty unshuffled, and re-proven bridges move to the front). The
 next connect starts a runner over exactly those bridges. A fresh install is seeded from
-`CombinedMemory.txt`, a shared snapshot of known-good bridges with counts. `RUN MEMORY`
+the bundled `CombinedMemory.txt` snapshot. `RUN MEMORY`
 turns the memory twin off for single-transport connects.
 
 ### The Tor fork
@@ -194,15 +195,23 @@ that is long enough for country-pinned circuits to finish (the stock-style 20 s 
 abandoned them). Once bootstrapped, exit countries are re-applied live over the control
 port, steering existing circuits without a reconnect.
 
-### The proxy chain engine
+### Latency and Proxy Chain
 
-Every server probe is a full SSTP negotiation — TCP to Tor's SOCKS bridge, TLS, the SSTP
-HTTP request, LCP, auth, IPCP — never a bare TCP connect, because a port that answers but
-refuses the hub is not a working server. The chain's live delay is measured with a real
-HTTP request bound to the chain's own VPN network. The host list updates itself once a
-day in the background, direct first and from behind Tor if the direct route is censored;
-opening the sheet with an empty list triggers a fetch, with a retry line if both routes
-fail.
+The initial Tor ping measures a SOCKS5 TCP connection to `1.1.1.1:443` through the
+active Tor core. In VPN mode the existing health checks refresh this value. In
+proxy-only mode it runs once. A refused destination shows `PING N/A`. The app
+reduces idle checks and reads traffic counters every 15 seconds with the screen off.
+
+Proxy Chain opens the [SSTP list](https://github.com/the-Delta-Kronecker/Vpn-Gate)
+and falls back to the [VPN Gate directory](https://www.vpngate.net/api/iphone/).
+Directory entries are candidates and may lack SSTP support. The last successful
+list is available offline. Background updates require network access and enough
+battery. If the direct request fails, an active Tor connection can retry it.
+
+**TEST** measures the full SSTP negotiation through Tor, with up to four sessions
+at once. Closing the sheet cancels the tests. The original Tor VPN stays up during
+the initial negotiation. Once the chain is active, its ping measures a single
+SSTP Echo round trip on that session. Neither measurement uses ICMP.
 
 ### What is inside the app
 
@@ -233,19 +242,21 @@ keystore.
 
 | Workflow | Trigger | Does |
 |---|---|---|
-| `android-build.yml` | push to `main`/`android`/`test`, manual | debug APK, sources and native symbols as artifacts |
+| `android-build.yml` | push to `main`/`android`/`test`, manual | unit tests, debug APK, sources and native symbols as artifacts |
 | `release.yml` | tag `v*`, manual with a tag input | signed APKs, signature verification, GitHub release |
 
-All workflows install their own SDK/build tools and pinned toolchain, so no runner setup is
-needed.
+Debug builds use `io.horvickk.deltator.debug` and install alongside the release
+with separate settings. Both versions use the same local proxy port by default.
+Disconnect one before starting the other.
 
 ### Privacy
 
 - No account, no analytics, no telemetry, no crash reporting on the main builds.
-- The only outbound requests are the bridge list download, the VPN Gate host list, the
-  route list update and the update check. No install or connect counters.
-- All traffic goes through Tor once the tunnel is up; the app's own requests (bridges,
-  updates, host list) go direct, never through the tunnel.
+- The app downloads bridge, VPN Gate and routing lists and checks for updates.
+  These requests may go directly over the device network.
+- Tor connectivity checks and VPN Gate sessions use the running Tor core. The
+  exit location check uses the local proxy. Apps and destinations excluded by
+  split tunneling or bypass rules can use the underlying network.
 
 ## License
 

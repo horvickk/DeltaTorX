@@ -466,7 +466,7 @@ private fun MainScreen(
                 // The intro stands between the card and its list: closing it
                 // (button, back, tap outside - all of them mean "understood")
                 // is what opens the server sheet.
-                if (kind == AppState.NoticeKind.ChainIntro) showChainSheet = true
+                if (kind == AppState.NoticeKind.ChainIntro && state.connected) showChainSheet = true
             }
         )
     }
@@ -575,6 +575,7 @@ private fun MainScreen(
 
             StateBlock(
                 connecting = connecting,
+                chainConnecting = chain.status == AppState.ChainStatus.CONNECTING,
                 torRunning = torRunning,
                 connected = connected,
                 reconnecting = state.reconnecting,
@@ -1696,6 +1697,7 @@ private fun StatusChip(color: Color, label: String) {
 @Composable
 private fun StateBlock(
     connecting: Boolean,
+    chainConnecting: Boolean,
     torRunning: Boolean,
     connected: Boolean,
     reconnecting: Boolean,
@@ -1708,7 +1710,8 @@ private fun StateBlock(
     modifier: Modifier = Modifier
 ) {
     val word = wordFor(connecting, torRunning, connected, reconnecting, stopping, hasError)
-    val sub = sublineFor(connecting, torRunning, reconnecting, stopping, transport, ping, peak, hasError)
+    val sub = if (chainConnecting && !stopping) "NEGOTIATING PROXY CHAIN"
+        else sublineFor(connecting, torRunning, reconnecting, stopping, transport, ping, peak, hasError)
     val subColor by animateColorAsState(
         when {
             stopping || reconnecting -> DeltaTor.AmberLight
@@ -1945,7 +1948,9 @@ private fun BottomPanel(
         // The chain card sits first, right where the finger already is: it is
         // only meaningful once Tor is connected, and its own state decides what
         // a tap does - open the sheet while idle, end the chain while in flight.
-        if (chain.status != AppState.ChainStatus.IDLE || state.connected) {
+        if (state.connected || chain.status == AppState.ChainStatus.CONNECTING ||
+            chain.status == AppState.ChainStatus.CONNECTED || chain.status == AppState.ChainStatus.STOPPING
+        ) {
             ProxyChainCard(
                 chain = chain,
                 connected = state.connected,
@@ -2091,7 +2096,7 @@ private fun ProxyChainCard(
     val headline = when (chain.status) {
         // Negotiation is still running: amber "connecting…", never green, and
         // the host stays out of the card until the tunnel is actually live.
-        AppState.ChainStatus.CONNECTING -> "connecting\u2026"
+        AppState.ChainStatus.CONNECTING -> chain.message.ifBlank { "connecting\u2026" }
         AppState.ChainStatus.CONNECTED ->
             "on \u00b7 " + pingLabel(chain.pingMs) + " \u2014 tap to disconnect"
         AppState.ChainStatus.STOPPING -> "stopping the chain\u2026"

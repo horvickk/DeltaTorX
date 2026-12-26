@@ -1335,7 +1335,7 @@ class TorVpnService : VpnService() {
             while (isActive) {
                 val stats = HevSocks5Tunnel.getStats()
                 if (stats == null) {
-                    delay(STATS_INTERVAL_IDLE_MS)
+                    delay(if (power.isInteractive) STATS_INTERVAL_IDLE_MS else STATS_INTERVAL_SCREEN_OFF_MS)
                     continue
                 }
 
@@ -1428,9 +1428,7 @@ class TorVpnService : VpnService() {
         // act on: startVpn and stopVpn both refuse while Config.proxyOnlyMode is
         // set. Shipping them anyway put a live-looking button in the shade that
         // did nothing when tapped. Disconnect is the only action that still works.
-        // The chain reads the same way here -- VpnState is empty all through it --
-        // so its gate is on the chain's own state, and its route is the chain
-        // disconnect, which stops the chain and brings the plain Tor VPN back.
+        // The chain takes priority during negotiation as well as after handoff.
         when {
             AppState.chainState.value.status == AppState.ChainStatus.CONNECTING ||
                 AppState.chainState.value.status == AppState.ChainStatus.CONNECTED ->

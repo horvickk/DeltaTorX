@@ -12,13 +12,9 @@ import java.io.File
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicBoolean
 
-/**
- * Caches the three bridge lists (vanilla / obfs4 / webtunnel) on disk and keeps
- * them fresh. Lists are downloaded from the Tor-Bridges-Collector repository; a
- * download atomically replaces the cached files. Auto-update runs when no cache
- * exists yet or more than a day has passed since the last update.
- */
+/** Cache bridge lists locally. Failed downloads leave the last usable files in place. */
 object BridgeStore {
     private const val TAG = "BridgeStore"
     private const val UPDATE_INTERVAL_MS = 24L * 60 * 60 * 1000
@@ -29,10 +25,12 @@ object BridgeStore {
      * Bumped when the shape or the names of the sources changed, so an upgrade
      * refreshes the cache once instead of keeping a list written by older code.
      */
-    private const val KEY_LAST_UPDATE = "bridges_last_update_v4"
+    private const val KEY_LAST_UPDATE = "bridges_last_update_v5"
+    private const val KEY_LAST_ATTEMPT = "bridges_last_attempt_v5"
+    private const val RETRY_INTERVAL_MS = 60L * 60 * 1000
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    @Volatile private var updateInProgress = false
+    private val updateInProgress = AtomicBoolean(false)
 
     private fun prefs(context: Context): android.content.SharedPreferences =
         context.getSharedPreferences("deltator", Context.MODE_PRIVATE)
@@ -75,32 +73,27 @@ object BridgeStore {
     fun lastUpdatedMillis(context: Context): Long =
         prefs(context).getLong(KEY_LAST_UPDATE, 0L)
 
-    /**
-     * How many bridges Combined-Bridge covers: every cached list except fresh,
-     * counted once each.
-     */
-    fun combinedCount(context: Context): Int {
-        val counts = stats(context)
-        return ParallelTorManager.COMBINED_SOURCES.sumOf { counts[it] ?: 0 }
-    }
-
-    /** True when no bridge cache exists yet or it is older than a day. */
+    /** Bound retries across process restarts. A manual refresh can always override this. */
     fun shouldAutoUpdate(context: Context): Boolean {
-        if (stats(context).values.any { it <= 0 }) return true
-        val last = lastUpdatedMillis(context)
-        return last == 0L || System.currentTimeMillis() - last >= UPDATE_INTERVAL_MS
+        val now = System.currentTimeMillis()
+        val attempt = prefs(context).getLong(KEY_LAST_ATTEMPT, 0L)
+        return now - attempt !in 0L until RETRY_INTERVAL_MS &&
+            now - lastUpdatedMillis(context) !in 0L until UPDATE_INTERVAL_MS
     }
 
-    /**
-     * Download every bridge file and atomically replace the cached lists. A
-     * transport backed by several files (webtunnel) gets the merged result.
-     */
-    private fun updateInternal(context: Context): Map<String, Int> {
+    private fun updateInternal(context: Context) {
+        prefs(context).edit().putLong(KEY_LAST_ATTEMPT, System.currentTimeMillis()).apply()
         var ok = 0
         sources().forEach { (name, urls) ->
+            if (urls.isEmpty()) {
+                if (!file(context, name).exists()) {
+                    ParallelTorManager.readBundled(context, name, urls)?.let { saveLines(context, name, it) }
+                }
+                return@forEach
+            }
             val bodies = urls.mapNotNull { url ->
                 val body = downloadText(url)
-                if (body.isNotBlank()) {
+                if (body.isNotBlank() && !body.trimStart().startsWith("<")) {
                     body
                 } else {
                     Log.w(TAG, "Empty download for $url")
@@ -110,14 +103,12 @@ object BridgeStore {
             if (bodies.isEmpty()) return@forEach
             val merged = ParallelTorManager.mergeBridgeLists(bodies)
             if (merged.isNotBlank()) {
-                saveLines(context, name, merged)
+                if (lines(context, name) != merged) saveLines(context, name, merged)
                 ok++
             }
         }
-        if (ok > 0) {
-            prefs(context).edit().putLong(KEY_LAST_UPDATE, System.currentTimeMillis()).apply()
-        }
-        return stats(context)
+        if (ok == 0) throw java.io.IOException("No bridge lists could be updated")
+        prefs(context).edit().putLong(KEY_LAST_UPDATE, System.currentTimeMillis()).apply()
     }
 
     /** Push the cached stats into [AppState] for the UI. */
@@ -127,7 +118,7 @@ object BridgeStore {
         val counts = stats(context)
         AppState.updateBridge {
             it.copy(
-                updating = false,
+                updating = updateInProgress.get(),
                 lastUpdateMillis = lastUpdatedMillis(context),
                 vanilla = counts[ParallelTorManager.TRANSPORT_VANILLA] ?: 0,
                 obfs4 = counts[ParallelTorManager.TRANSPORT_OBFS4] ?: 0,
@@ -136,7 +127,7 @@ object BridgeStore {
                 dnstt = counts[ParallelTorManager.TRANSPORT_DNSTT] ?: 0,
                 meekLite = counts[ParallelTorManager.TRANSPORT_MEEK_LITE] ?: 0,
                 fresh = counts[ParallelTorManager.TRANSPORT_FRESH] ?: 0,
-                combined = combinedCount(context),
+                combined = ParallelTorManager.COMBINED_SOURCES.sumOf { name -> counts[name] ?: 0 },
                 memory = BridgeMemory.countsByTransport(context),
                 error = null
             )
@@ -158,8 +149,7 @@ object BridgeStore {
 
     /** Kick off a background bridge update; the UI observes progress via [AppState]. */
     fun update(context: Context) {
-        if (updateInProgress) return
-        updateInProgress = true
+        if (!updateInProgress.compareAndSet(false, true)) return
         AppState.updateBridge { it.copy(updating = true, error = null) }
         scope.launch {
             val failure = try {
@@ -169,7 +159,7 @@ object BridgeStore {
                 Log.e(TAG, "Bridge update failed", e)
                 e.message ?: "Update failed"
             }
-            updateInProgress = false
+            updateInProgress.set(false)
             refreshState(context)
             if (failure != null) {
                 AppState.updateBridge { it.copy(error = failure) }

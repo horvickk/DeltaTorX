@@ -28,8 +28,10 @@ class DeltaTorApp : Application() {
         ExitNodes.init(this)
         RouteStore.init(this)
         createNotificationChannels()
-        BridgeStore.refreshState(this)
-        appScope.launch { BridgeStore.autoUpdateIfStale(this@DeltaTorApp) }
+        appScope.launch {
+            BridgeStore.refreshState(this@DeltaTorApp)
+            BridgeStore.autoUpdateIfStale(this@DeltaTorApp)
+        }
         appScope.launch { ReleaseChecker.check(this@DeltaTorApp) }
         // Opening the sheet loads the cache and refreshes it on demand.
         // WorkManager handles subsequent background refreshes.

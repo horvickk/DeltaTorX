@@ -110,15 +110,13 @@ class SstpChainEngine(private val service: TorVpnService) {
                 restoreOnEnd = true
                 deliberate.set(false)
                 running.set(false)
-                if (!isActive) {
-                    // A service shutdown must never reopen the plain VPN.
-                } else if (restore) {
+                if (this.isActive && restore) {
                     service.onChainStoppedByUser()
-                } else if (next != null) {
+                } else if (this.isActive && next != null) {
                     // The old loop has fully ended; the new one starts from
                     // here without ever touching the Tor VPN underneath.
                     start(next.first, next.second)
-                } else {
+                } else if (this.isActive) {
                     AppState.updateChain {
                         if (it.status == AppState.ChainStatus.FAILED) it else AppState.ChainState()
                     }
@@ -173,7 +171,7 @@ class SstpChainEngine(private val service: TorVpnService) {
         controller?.disconnect()
     }
 
-    /** The whole service is going down; no politebye message is needed. */
+    /** Full shutdown must never trigger restoration or a pending server switch. */
     fun shutdown() {
         restoreOnEnd = false
         pendingSwitch = null
@@ -304,9 +302,9 @@ class SstpChainEngine(private val service: TorVpnService) {
 
             // The app itself is excluded from the TUN. Echo over this exact session
             // instead of hoping a URL request finds the right VPN network.
-            sessionScope.launch {
+            sessionScope.launch(bridge.handler) {
                 val ping = session.measurePing()
-                if (isActive && controller === session && !deliberate.get() && !ended.isCompleted) {
+                if (this.isActive && controller === session && !deliberate.get() && !ended.isCompleted) {
                     setChain { if (it.status == AppState.ChainStatus.CONNECTED) it.copy(pingMs = ping) else it }
                 }
             }

@@ -65,7 +65,7 @@ object ProxyChainManager {
         val failed: Boolean get() = delayMs == FAILED
     }
 
-    /** Published for the config sheet, grouped by country and already ranked. */
+    /** Keep source order stable. The sheet ranks servers inside each country. */
     data class ListState(
         val servers: List<Server> = emptyList(),
         val updatedAtMillis: Long = 0L,
@@ -188,7 +188,9 @@ object ProxyChainManager {
                         else VpnGateDirectory.csv(text, defaultPort)
                     if (parsed.isNotEmpty()) return parsed
                     Log.w(TAG, "Empty or invalid directory from $url")
-                } catch (e: IOException) {
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
                     Log.w(TAG, "Directory $url via " + proxy.type() + " failed: " + e.message)
                 }
             }
@@ -236,6 +238,10 @@ object ProxyChainManager {
         val job = currentCoroutineContext().job
         if (pool.isEmpty() || !TorSocksBridge.isRunning() || !testJob.compareAndSet(null, job)) return
         try {
+            synchronized(listLock) {
+                val old = _listState.value
+                _listState.value = old.copy(servers = old.servers.map { it.copy(delayMs = NO_DELAY) })
+            }
             AppState.updateChain { it.copy(tested = 0, testTotal = pool.size) }
             val semaphore = Semaphore(BATCH_SIZE)
             withContext(Dispatchers.IO) {
@@ -338,7 +344,7 @@ class ProxyChainWorker(
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "worker update failed: ${e.message}")
-            if (runAttemptCount < 3) {
+            if (runAttemptCount < 2) {
                 androidx.work.ListenableWorker.Result.retry()
             } else {
                 androidx.work.ListenableWorker.Result.success()

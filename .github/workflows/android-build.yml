@@ -54,7 +54,10 @@ jobs:
 
           # 1. The APK itself.
           find Android/app/build/outputs/apk -name '*.apk' -exec cp {} dist/stage/apk/ \;
-          pack dist/stage/apk "$PWD/dist/deltatorx-debug-apk.zip"
+          for apk in dist/stage/apk/*.apk; do
+            unzip -p "$apk" assets/CombinedMemory.txt | cmp - Android/CombinedMemory.txt
+            sha256sum "$apk"
+          done
 
           # 2. The sources, from the commit that was built, so the zip and the
           #    APK cannot disagree about what "this build" was.
@@ -79,7 +82,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: deltatorx-debug-apk
-          path: dist/deltatorx-debug-apk.zip
+          path: dist/stage/apk/*.apk
           if-no-files-found: error
 
       - name: Upload the sources
