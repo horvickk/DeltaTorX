@@ -32,7 +32,6 @@ jobs:
             Desktop/cache
           key: dt-win64-1-${{ hashFiles('Desktop/**/Cargo.toml') }}
           restore-keys: dt-win64-1-
-      - run: cargo generate-lockfile
       - run: ./tools/engines.ps1
       - name: Format Rust sources
         run: cargo fmt --all
@@ -53,3 +52,10 @@ jobs:
         run: |
           $env:DELTATORX_TEST_ENGINES = (Resolve-Path 'dist/DeltaTorX/engines').Path
           cargo test --workspace --locked --release -- --nocapture
+      - name: Render the native Windows UI
+        run: ./tools/window.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-preview
+          path: Desktop/window.png
+          if-no-files-found: error
