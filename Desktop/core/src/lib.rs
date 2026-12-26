@@ -1,6 +1,7 @@
 //! Network and session logic shared by desktop front ends.
 mod control;
 mod loopback;
+mod tunnel;
 mod profile;
 mod route;
 mod session;

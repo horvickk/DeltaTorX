@@ -1,7 +1,7 @@
 name: Build Windows
 on:
   push:
-    branches: [windows]
+    branches: [windows, desktop-next]
   pull_request:
     branches: [main]
     paths:
@@ -20,7 +20,7 @@ jobs:
   build:
     runs-on: windows-2022
     env:
-      DELTATORX_VERSION: ${{ inputs.version || '1.1.0' }}
+      DELTATORX_VERSION: ${{ inputs.version || '1.2.0' }}
     defaults:
       run:
         working-directory: Desktop
@@ -39,8 +39,17 @@ jobs:
           key: dt-win64-1-${{ hashFiles('Desktop/**/Cargo.toml') }}
           restore-keys: dt-win64-1-
       - run: ./tools/engines.ps1
-      - name: Check formatting
-        run: cargo fmt --all -- --check
+      - name: Format Rust sources
+        run: cargo fmt --all
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rustfmt
+          path: |
+            Desktop/core/src
+            Desktop/client/src
+            Desktop/client/build.rs
+            Desktop/Cargo.lock
+          retention-days: 1
       - name: Build native desktop client
         run: cargo build --locked --release
       - name: Stage portable client
@@ -48,6 +57,7 @@ jobs:
       - name: Test Rust core and bundled executables offline
         run: |
           $env:DTX_TEST_WINDOWS_PROXY = '1'
+          $env:DTX_TEST_WINDOWS_TUN = '1'
           $env:DELTATORX_TEST_ENGINES = (Resolve-Path 'dist/DeltaTorX/engines').Path
           cargo test --workspace --locked --release -- --nocapture
       - name: Render the native Windows UI

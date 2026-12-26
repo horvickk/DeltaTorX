@@ -59,6 +59,9 @@ fn launch(host: &impl Host, exe: &Path, cwd: &Path, args: &[&str]) -> io::Result
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    if std::env::var_os("DTX_TEST_WINDOWS_TUN").is_some() && exe.ends_with("sing-box.exe") {
+        command.stderr(Stdio::inherit());
+    }
     host.prepare(&mut command);
     let child = command.spawn().map_err(|e| {
         io::Error::other(format!(
@@ -454,6 +457,24 @@ pub fn self_test(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
         )?;
         wait_for_proxy(&mut router, cfg.port)?;
         crate::loopback::verify(cfg.port, listener.try_clone()?, !relay.is_empty())?;
+    }
+    if cfg!(windows) && std::env::var("RUNNER_ENVIRONMENT").as_deref()==Ok("github-hosted") && std::env::var("DTX_TEST_WINDOWS_TUN").as_deref()==Ok("1"){
+        // On hosted CI, route only reserved benchmark addresses into a real
+        // Wintun adapter. No default route or system DNS settings are replaced.
+        cfg.chain.clear();
+        cfg.mode=Mode::Tunnel;
+        let mut config=route::configuration(&cfg,dummy,engines)?;
+        let tun=&mut config["inbounds"][1];
+        tun["route_address"]=serde_json::json!(["198.18.0.0/15"]);
+        tun["strict_route"]=false.into();
+        tun["dns_mode"]="disabled".into();
+        tun.as_object_mut().unwrap().remove("dns_address");
+        config["log"]["level"]="info".into();
+        fs::write(root.join("route.json"),serde_json::to_vec(&config)?)?;
+        let mut router=launch(host,&engine(engines,"sing-box"),root,&["run","-c","route.json"])?;
+        wait_for_proxy(&mut router,cfg.port)?;
+        thread::sleep(2*SECOND);
+        crate::loopback::tun(listener)?;
     }
     println!("All profiles and loopback listener verified.");
     Ok(())

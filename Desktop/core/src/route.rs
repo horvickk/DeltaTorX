@@ -6,7 +6,7 @@ use std::path::Path;
 pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result<Value> {
     cfg.validate()?;
     let mut outbounds = vec![json!({
-        "type":"socks","tag":"tor","server":"127.0.0.1","server_port":tor_port,"version":"5"
+        "type":"socks","tag":"tor","server":"127.0.0.1","inet4_bind_address":"127.0.0.1","server_port":tor_port,"version":"5"
     })];
     let last = if let Some((host, port)) = cfg.relay()? {
         outbounds.push(json!({
@@ -25,18 +25,20 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
         inbounds.push(json!({
             "type":"tun","tag":"tunnel","interface_name":"DeltaTorX",
             "address":["172.28.97.1/30","fd8a:9f05:79e::1/126"],
-            "auto_route":true,"strict_route":true,"stack":"mixed","mtu":1500
+            "auto_route":true,"strict_route":true,"stack":"system","mtu":1400,"dns_mode":"hijack","dns_address":["172.28.97.2","fd8a:9f05:79e::2"]
         }));
         let paths = ["tor/tor", "tor/pluggable_transports/lyrebird"].map(|file| {
             let path = engines.join(format!("{file}{}", std::env::consts::EXE_SUFFIX));
-            path.to_string_lossy()
+            let full=path.to_string_lossy()
                 .trim_start_matches(r"\\?\")
-                .replace('/', std::path::MAIN_SEPARATOR_STR)
+                .replace('/', std::path::MAIN_SEPARATOR_STR);
+            let escaped = full.chars().flat_map(|c| if r"\.+*?()|[]{}^$".contains(c) {vec!['\\',c]} else {vec![c]}).collect::<String>();
+            format!("(?i)^{escaped}$")
         });
         // Only the two bundled transport programs may leave via the physical interface.
-        outbounds.push(json!({"type":"direct","tag":"uplink"}));
+        outbounds.push(json!({"type":"direct","tag":"uplink","domain_resolver":"bootstrap"}));
         rules.push(
-            json!({"inbound":"tunnel","process_path":paths,"action":"route","outbound":"uplink"}),
+            json!({"inbound":"tunnel","process_path_regex":paths,"action":"route","outbound":"uplink"}),
         );
         rules.push(json!({"inbound":"tunnel","port":53,"action":"hijack-dns"}));
     }
@@ -48,10 +50,19 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
         "route":{"auto_detect_interface":tun,"rules":rules,"final":last}
     });
     if tun {
+        // A/AAAA answers are synthetic. Restore the original hostname on the
+        // TCP flow and let the final SOCKS peer resolve it. Only the explicit
+        // direct outbound resolves names using the physical interface.
         data["dns"] = json!({"servers":[{
+            "type":"fakeip","tag":"mapped","inet4_range":"198.18.0.0/15","inet6_range":"2001:2::/48"
+        },{
+            "type":"https","tag":"bootstrap","server":"1.1.1.1","path":"/dns-query",
+            "tls":{"enabled":true,"server_name":"cloudflare-dns.com"}
+        },{
             "type":"https","tag":"remote","server":"1.1.1.1","path":"/dns-query",
             "tls":{"enabled":true,"server_name":"cloudflare-dns.com"},"detour":last
-        }],"final":"remote"});
+        }],"rules":[{"query_type":["A","AAAA"],"action":"route","server":"mapped","rewrite_ttl":1}],
+              "final":"remote","cache_capacity":1024,"timeout":"6s"});
     }
     Ok(data)
 }
@@ -84,7 +95,7 @@ mod tests {
         let v = configuration(&cfg, 9090, Path::new("/engine")).unwrap();
         assert_eq!(v["route"]["final"], "relay");
         assert_eq!(v["outbounds"][1]["detour"], "tor");
-        assert_eq!(v["dns"]["servers"][0]["detour"], "relay");
+        assert_eq!(v["dns"]["servers"][2]["detour"], "relay");
         assert_eq!(v["inbounds"][1]["strict_route"], true);
         assert_eq!(v["route"]["rules"][0]["inbound"], "tunnel");
         assert_eq!(v["route"]["rules"][2]["action"], "reject");
