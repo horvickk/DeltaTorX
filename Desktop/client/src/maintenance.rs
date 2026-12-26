@@ -155,7 +155,7 @@ impl Maintenance{
             self.spawn(ctx,move|root|Event::Download(download(&update,root,port)));
         }
     }
-    pub fn poll(&mut self,ctx:&Context,cfg:&Profile,online:bool,idle:bool){
+    pub fn poll(&mut self,ctx:&Context,cfg:&Profile,online:bool,idle:bool,port:u16){
         while let Ok(evt)=self.rx.try_recv(){
             match evt{
                 Event::Release(r)=>{self.checking=false;
@@ -171,11 +171,11 @@ impl Maintenance{
         }
         if cfg.updates && (idle||online) && Instant::now()>=self.next{
             self.next=Instant::now()+Duration::from_secs(3600);
-            if due(&self.root.join("latest.json")){self.check(ctx,online.then_some(cfg.port))}
+            if due(&self.root.join("latest.json")){self.check(ctx,online.then_some(port))}
         }
         if cfg.bridge_updates && online && Instant::now()>=self.next_lists{
             self.next_lists=Instant::now()+Duration::from_secs(3600);
-            if due(&self.root.join("bridges.checked")){self.refresh(ctx,Some(cfg.port))}
+            if due(&self.root.join("bridges.checked")){self.refresh(ctx,Some(port))}
         }
         if cfg.updates{ctx.request_repaint_after(Duration::from_secs(3600));}
     }

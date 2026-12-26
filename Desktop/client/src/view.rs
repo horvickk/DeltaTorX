@@ -1,5 +1,5 @@
 use crate::{Command, Profile, Snapshot, VERSION};
-use deltatorx_core::{Mode, Phase, Transport};
+use deltatorx_core::{Mode, Phase, Transport, Split};
 use eframe::egui::{Color32 as C, *};
 use std::f32::consts::{PI, TAU};
 use std::path::PathBuf;
@@ -136,6 +136,12 @@ pub struct App {
     copied: Option<Instant>,
     preview: bool,
     frame: u32,
+    page:usize,
+    maintenance:crate::maintenance::Maintenance,
+    apps:Vec<String>,
+    query:String,
+    log_query:String,
+    active_port:u16,
 }
 
 impl App {
@@ -159,6 +165,9 @@ impl App {
             draft: settings.clone(),
             port: settings.port.to_string(),
             settings: false,
+            maintenance:crate::maintenance::Maintenance::new(file.parent().unwrap().to_path_buf()),
+            active_port:settings.port,
+            page:0,apps:Vec::new(),query:String::new(),log_query:String::new(),
             file,
             tx,
             shared,
@@ -194,6 +203,7 @@ impl App {
         self.port = self.cfg.port.to_string();
         self.error.clear();
         self.settings = true;
+        self.page=0;
     }
 
     fn home(&mut self, ui: &mut Ui, w: f32, h: f32, s: &Snapshot) {
@@ -225,7 +235,7 @@ impl App {
             (
                 Mode::Tunnel,
                 "Full tunnel",
-                "Route TCP and DNS · Requires admin",
+                "TCP and DNS · Windows prompts for access",
             ),
             (
                 Mode::Socks,
@@ -329,7 +339,7 @@ impl App {
             MUTED,
         );
         let mut transport = self.cfg.transport.label().to_string();
-        if !self.cfg.exit.is_empty() {
+        if self.cfg.exit.len()>10{transport+="   ·   Multiple exits";}else if !self.cfg.exit.is_empty() {
             transport += &format!("   ·   {}", self.cfg.exit.to_uppercase());
         }
         if !self.cfg.chain.is_empty() {
@@ -353,8 +363,8 @@ impl App {
             s.phase != Phase::Stopping,
         );
         let glow = accent;
-        for i in (0..15).rev() {
-            p.circle_filled(center, 86. + i as f32 * 3.3, glow.gamma_multiply(0.0105));
+        for i in (0..6).rev() {
+            p.circle_filled(center, 86. + i as f32 * 8.5, glow.gamma_multiply(0.025));
         }
         let max = s.candidates.iter().map(|(_, n)| *n).max().unwrap_or(0);
         for i in 0..60 {
@@ -413,7 +423,7 @@ impl App {
             Phase::Online => "Disconnect",
         };
         mid(&p, x, cy + 151., action, 28., WHITE);
-        let subtitle = if online {
+        let subtitle = if pending && s.measuring {"Verifying HTTPS through the route…".into()}else if online {
             format!(
                 "{}   ·   {}",
                 s.transport.unwrap_or_default().label(),
@@ -422,13 +432,13 @@ impl App {
         } else if pending {
             s.candidates
                 .iter()
-                .map(|(t, n)| format!("{} {n}%", t.label()))
+                .take(3).map(|(t, n)| format!("{} {n}%", t.label()))
                 .collect::<Vec<_>>()
                 .join("   ·   ")
         } else if s.phase == Phase::Stopping {
             "Restoring network settings".into()
         } else if self.cfg.transport == Transport::Auto {
-            "Direct   ·   obfs4   ·   Snowflake".into()
+            if self.cfg.racers.len()>3{format!("{} automatic transports",self.cfg.racers.len())}else{self.cfg.racers.iter().map(|t|t.label()).collect::<Vec<_>>().join("   ·   ")}
         } else {
             format!("Via {}", self.cfg.transport.label())
         };
@@ -444,6 +454,7 @@ impl App {
             self.error.clear();
             if idle {
                 if self.save(self.cfg.clone()) {
+                    self.active_port=self.cfg.port;
                     let _ = self.tx.send(Command::Start(self.cfg.clone()));
                 }
             } else if pending || online {
@@ -493,7 +504,15 @@ impl App {
         } else {
             "—".into()
         };
-        let local = format!("127.0.0.1:{}", self.cfg.port);
+        let local = format!("127.0.0.1:{}", if online{self.active_port}else{self.cfg.port});
+        if online{
+            if let Some(ip)=s.ip{
+                mid(&p,x,cy+207.,&format!("Exit   {ip}"),12.,MUTED);
+            }
+            for (i,speed) in [s.down_speed,s.up_speed].into_iter().enumerate(){
+                label(&p,50.+cell*i as f32,base+85.,&format!("{}/s",bytes(speed)),12.,MUTED);
+            }
+        }
         for (i, (name, value)) in [
             ("DOWNLOADED", bytes(s.read)),
             ("UPLOADED", bytes(s.written)),
@@ -551,151 +570,240 @@ impl App {
         }
     }
 
-    fn preferences(&mut self, ui: &mut Ui, w: f32, h: f32) {
-        let p = ui.painter().clone();
-        let col = (w - 84.) / 2.;
-        let left = 32.;
-        let right = w - 32. - col;
-        label(&p, left, 110., "Connection settings", 26., WHITE);
-        label(&p, left, 157., "TOR TRANSPORT", 12., MUTED);
-        for (i, t) in [
-            Transport::Auto,
-            Transport::Direct,
-            Transport::Snowflake,
-            Transport::Obfs4,
-            Transport::WebTunnel,
-            Transport::Custom,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let width = (col - 10.) / 2.;
-            let r = rect(
-                left + (i % 2) as f32 * (width + 10.),
-                177. + (i / 2) as f32 * 54.,
-                width,
-                44.,
-            );
-            if button(ui, r, t.label(), t.label(), true, self.draft.transport == t) {
-                self.draft.transport = t;
+    fn preferences(&mut self,ui:&mut Ui,w:f32,h:f32,s:&Snapshot){
+        let p=ui.painter().clone();
+        let online=s.phase==Phase::Online;
+        let idle=matches!(s.phase,Phase::Idle|Phase::Error);
+        let port=online.then_some(self.active_port);
+        let root=self.file.parent().unwrap().to_path_buf();
+        let tabs=["General","Bridges","Routes","Apps","Tor config","Activity","Updates"];
+        let tw=(w-60.-6.*8.)/7.;
+        for(i,t) in tabs.iter().enumerate(){
+            if button(ui,rect(30.+(tw+8.)*i as f32,91.,tw,36.),t,t,true,i==self.page){
+                self.page=i;
+                self.error.clear();
             }
         }
-        let info=match self.draft.transport {
-            Transport::Auto=>"Try Direct, obfs4 and Snowflake in parallel. Use the first working connection and close the rest.",
-            Transport::Direct=>"Connect to Tor without using a bridge.",
-            Transport::Snowflake=>"Use the bundled Snowflake bridges.",
-            Transport::Obfs4=>"Use the bundled obfs4 bridges.",
-            Transport::WebTunnel=>"Use the bundled WebTunnel bridges.",
-            Transport::Custom=>"Paste bridge lines. They are stored locally in settings.json.",
-            _=>"Choose a bridge list.",
-        };
-        let galley = p.layout(info.into(), FontId::proportional(14.), MUTED, col - 10.);
-        p.galley(pos2(left, 350.), galley, MUTED);
-        if self.draft.transport == Transport::Custom {
-            field(
-                ui,
-                rect(left, 408., col, 37.),
-                &mut self.draft.custom_bridge,
-                "Bridge obfs4 …",
-            );
-        }
-        label(&p, right, 157., "LOCAL PORT", 12., MUTED);
-        label(&p, right + col / 2. + 5., 157., "EXIT COUNTRY", 12., MUTED);
-        field(
-            ui,
-            rect(right, 177., col / 2. - 5., 44.),
-            &mut self.port,
-            "9050",
-        );
-        field(
-            ui,
-            rect(right + col / 2. + 5., 177., col / 2. - 5., 44.),
-            &mut self.draft.exit,
-            "Auto",
-        );
-        label(
-            &p,
-            right,
-            241.,
-            "Use a two-letter code such as DE, or leave empty.",
-            13.,
-            MUTED,
-        );
-        label(&p, right, 286., "PROXY CHAIN   /   OPTIONAL", 12., MUTED);
-        field(
-            ui,
-            rect(right, 304., col, 44.),
-            &mut self.draft.chain,
-            "SOCKS5 host:port",
-        );
-        let galley=p.layout("Adds a SOCKS5 relay after Tor. Use a server you trust that accepts connections without a password.".into(),FontId::proportional(14.),MUTED,col-8.);
-        p.galley(pos2(right, 361.), galley, MUTED);
-        if !self.error.is_empty() {
-            let galley = p.layout(self.error.clone(), FontId::proportional(14.), RED, w - 64.);
-            p.galley(pos2(left, h - 121.), galley, RED);
-        }
-        line(&p, pos2(left, h - 89.), pos2(w - 32., h - 89.), 1., BORDER);
-        if button(
-            ui,
-            rect(left, h - 67., 144., 40.),
-            "defaults",
-            "Reset defaults",
-            true,
-            false,
-        ) {
-            self.draft = Profile::default();
-            self.port = self.draft.port.to_string();
+        let area=rect(30.,148.,w-60.,h-273.);
+        ui.scope_builder(UiBuilder::new().max_rect(area),|ui|{
+            ui.set_clip_rect(area);
+            ui.spacing_mut().item_spacing=vec2(10.,10.);
+            ui.style_mut().override_font_id=Some(FontId::proportional(15.));
+            ui.visuals_mut().selection.bg_fill=C::from_rgb(77,59,135);
+            ScrollArea::vertical().id_salt(("settings",self.page)).auto_shrink([false,false]).show(ui,|ui|{
+                ui.set_width(area.width()-16.);
+                if !idle && self.page<5 { help(ui,"Only exit preferences apply immediately. Other changes take effect after reconnecting."); }
+                match self.page{
+                    0=>{
+                        ui.columns(2,|col|{
+                            let left=&mut col[0];
+                            section(left,"Connection");
+                            caption(left,"TOR TRANSPORT");
+                            ComboBox::from_id_salt("transport").width(left.available_width()-12.).height(340.).selected_text(self.draft.transport.label()).show_ui(left,|ui|{
+                                for k in [Transport::Auto,Transport::Combined,Transport::Fresh,Transport::Direct,Transport::Vanilla,Transport::Obfs4,Transport::WebTunnel,Transport::Snowflake,Transport::Meek,Transport::Custom]{
+                                    ui.selectable_value(&mut self.draft.transport,k,k.label());
+                                }
+                            });
+                            caption(left,"EXIT COUNTRIES");
+                            edit_line(left,&mut self.draft.exit,"Auto  ·  e.g. DE, NL");
+                            help(left,"Two-letter country codes, separated by commas. Leave blank for any exit.");
+                            if online{
+                                if let Some(ip)=s.ip {left.colored_label(MINT,format!("Current exit   {ip}"));}
+                            }
+                            caption(left,"LOCAL PROXY PORT");
+                            edit_line(left,&mut self.port,"9050");
+                            let right=&mut col[1];
+                            section(right,"Session");
+                            right.checkbox(&mut self.draft.economy,"Economy mode");
+                            help(right,"Start one transport first. Allow at most two at a time and reduce background polling.");
+                            right.checkbox(&mut self.draft.memory,"Remember working bridges");
+                            right.checkbox(&mut self.draft.recovery,"Retry after connection failure");
+                            right.add_space(5.);
+                            caption(right,"PROXY CHAIN   /   OPTIONAL");
+                            edit_line(right,&mut self.draft.chain,"SOCKS5 host:port");
+                            help(right,"Adds a relay after Tor. Use a trusted endpoint that needs no password.");
+                        });
+                    }
+                    1=>{
+                        section(ui,"Bridges & automatic selection");
+                        caption(ui,"AUTO TRANSPORTS");
+                        ui.horizontal_wrapped(|ui|{
+                            for t in Transport::RACERS{
+                                let mut on=self.draft.racers.contains(&t);
+                                if ui.checkbox(&mut on,t.label()).changed(){
+                                    if on {self.draft.racers.push(t)}
+                                    else if self.draft.racers.len()>1{self.draft.racers.retain(|v|*v!=t)}
+                                }
+                            }
+                        });
+                        help(ui,"Combined mixes vanilla, obfs4 and WebTunnel. Fresh uses the 72-hour lists. Auto tries the selected transports.");
+                        ui.horizontal_wrapped(|ui|{
+                            ui.checkbox(&mut self.draft.bridge_updates,"Refresh daily while connected");
+                            if ui.add_enabled(!self.maintenance.refreshing && (idle||online),Button::new("Refresh now")).clicked(){self.maintenance.refresh(ui.ctx(),port)}
+                            if ui.button("Copy working bridges").clicked(){
+                                if let Ok(text)=std::fs::read_to_string(root.join("working.txt")){
+                                    ui.ctx().copy_text(text);self.maintenance.lists="Working bridges copied.".into();
+                                }else{self.maintenance.lists="No confirmed bridges yet.".into();}
+                            }
+                        });
+                        if !self.maintenance.lists.is_empty(){help(ui,&self.maintenance.lists);}
+                        caption(ui,"CUSTOM BRIDGES");
+                        multiline(ui,&mut self.draft.custom_bridge,"One bridge per line. Supports mixed transports.",4);
+                        ui.horizontal_wrapped(|ui|{
+                            if ui.button("Use custom list").clicked(){self.draft.transport=Transport::Custom}
+                            if ui.button("Clear memory").clicked(){
+                                for name in ["winner.json","working.txt"]{let _=std::fs::remove_file(root.join(name));}
+                                self.maintenance.lists="Saved bridge memory cleared.".into();
+                            }
+                            help(ui,&format!("Selected transport   ·   {}",self.draft.transport.label()));
+                        });
+                    }
+                    2=>{
+                        section(ui,"Routing rules");
+                        help(ui,"The first matching rule wins. Use proxy, bypass or block. Bypass sends matching traffic outside Tor. Unmatched TCP uses the selected chain.");
+                        caption(ui,"ADD A RULE");
+                        ui.horizontal_wrapped(|ui|{
+                            for (name,rule) in [("Local network","bypass ip:192.168.0.0/16"),("BitTorrent","bypass protocol:bittorrent"),("Block QUIC","block protocol:quic"),("Russian domains","bypass domain:ru\nbypass domain:su\nbypass domain:xn--p1ai") ]{
+                                if ui.button(name).clicked(){if !self.draft.routes.is_empty(){self.draft.routes.push('\n')}self.draft.routes.push_str(rule)}
+                            }
+                        });
+                        multiline(ui,&mut self.draft.routes,"block domain:ads.example\nproxy full:example.org\nbypass ip:192.168.0.0/16",7);
+                        help(ui,"One per line. Filters include domain, full, keyword, regexp, ip, port and protocol. Use # for comments. Split tunneling takes priority.");
+                    }
+                    3=>{
+                        section(ui,"Split tunneling");
+                        ui.horizontal_wrapped(|ui|{
+                            for (v,t) in [(Split::Off,"Off"),(Split::Bypass,"Bypass selected"),(Split::Only,"Only selected use Tor")]{
+                                ui.selectable_value(&mut self.draft.split,v,t);
+                            }
+                        });
+                        help(ui,"Full Tunnel only. Bypassed apps connect directly. With Only selected, all other apps use your normal connection.");
+                        if let Some(paths)=ui.ctx().input(|i|(!i.raw.dropped_files.is_empty()).then(||i.raw.dropped_files.clone())){
+                            for f in paths{
+                                if let Some(name)=f.path.as_ref().and_then(|p|p.file_name()).and_then(|s|s.to_str()){
+                                    if name.to_ascii_lowercase().ends_with(".exe"){toggle_app(&mut self.draft.processes,name,true)}
+                                }
+                            }
+                        }
+                        multiline(ui,&mut self.draft.processes,"Drop .exe files here or enter one file name per line, e.g. firefox.exe",3);
+                        ui.horizontal(|ui|{
+                            if ui.button("List running apps").clicked(){self.apps=running_apps();}
+                            edit_line(ui,&mut self.query,"Search…");
+                        });
+                        let q=self.query.to_lowercase();
+                        ui.horizontal_wrapped(|ui|{
+                            for name in self.apps.iter().filter(|x|x.to_lowercase().contains(&q)){
+                                let selected=self.draft.processes.lines().any(|a|a.trim().eq_ignore_ascii_case(name));
+                                if ui.selectable_label(selected,name).clicked(){toggle_app(&mut self.draft.processes,name,!selected)}
+                            }
+                        });
+                    }
+                    4=>{
+                        section(ui,"Tor configuration");
+                        help(ui,"One tuning directive per line. The client manages listeners, files, authentication and transport programs. Settings are checked before use.");
+                        multiline(ui,&mut self.draft.template,"MaxCircuitDirtiness 600",10);
+                        if ui.button("Reset Tor settings").clicked(){self.draft.template=deltatorx_core::DEFAULT_TORRC.to_string();}
+                    }
+                    5=>{
+                        section(ui,"Connection log");
+                        ui.horizontal_wrapped(|ui|{
+                            ui.checkbox(&mut self.draft.logging,"Record session events");
+                            if ui.button("Copy log").clicked(){ui.ctx().copy_text(s.log.join("\n"))}
+                            if ui.button("Clear").clicked(){self.shared.lock().unwrap().log=Default::default();}
+                        });
+                        help(ui,"Last 128 events in memory. Timestamps use UTC. Remote addresses and bridge credentials are omitted.");
+                        edit_line(ui,&mut self.log_query,"Filter by transport or message…");
+                        let q=self.log_query.to_lowercase();
+                        if s.log.is_empty(){help(ui,"No events yet. Connect to see progress here.")}
+                        for l in s.log.iter().rev().filter(|x|x.to_lowercase().contains(&q)){
+                            ui.monospace(l);
+                        }
+                    }
+                    _=>{
+                        section(ui,"Application updates");
+                        help(ui,&format!("Installed version   ·   {VERSION}   ·   Windows x64"));
+                        ui.checkbox(&mut self.draft.updates,"Check GitHub for updates daily");
+                        help(ui,"Update checks run through the local proxy when connected. When offline the check contacts GitHub directly.");
+                        ui.horizontal_wrapped(|ui|{
+                            if ui.add_enabled(!self.maintenance.checking && (idle||online),Button::new("Check now")).clicked(){self.maintenance.check(ui.ctx(),port);}
+                            if let Some(upd)=&self.maintenance.update{
+                                let label=format!("Download {} installer",upd.tag);
+                                if ui.add_enabled(!self.maintenance.downloading && (idle||online),Button::new(label)).clicked(){self.maintenance.download(ui.ctx(),port);}
+                            }
+                            if let Some(path)=&self.maintenance.installer{
+                                if ui.button("Show installer").clicked(){show_folder(path.parent().unwrap());}
+                            }
+                        });
+                        ui.colored_label(MINT,&self.maintenance.info);
+                        ui.hyperlink_to("View releases on GitHub","https://github.com/horvickk/DeltaTorX/releases/latest");
+                        help(ui,"The downloaded installer is checked against the GitHub SHA-256 digest. Installation always requires your action.");
+                    }
+                }
+            });
+        });
+        if !self.error.is_empty(){label(&p,30.,h-109.,&self.error.chars().take(94).collect::<String>(),14.,RED);}
+        line(&p,pos2(30.,h-89.),pos2(w-32.,h-89.),1.,BORDER);
+        if button(ui,rect(30.,h-67.,144.,40.),"defaults","Reset defaults",true,false){
+            self.draft=Profile::default();
+            self.draft.mode=self.cfg.mode;
+            self.port=self.draft.port.to_string();
             self.error.clear();
         }
-        if button(
-            ui,
-            rect(w - 288., h - 67., 110., 40.),
-            "cancel",
-            "Cancel",
-            true,
-            false,
-        ) || ui.input(|i| i.key_pressed(Key::Escape))
-        {
-            self.settings = false;
-            self.error.clear();
+        if button(ui,rect(w-288.,h-67.,110.,40.),"cancel","Cancel",true,false)||ui.input(|i|i.key_pressed(Key::Escape)){
+            self.settings=false;self.error.clear();
         }
-        if button(
-            ui,
-            rect(w - 165., h - 67., 133., 40.),
-            "apply",
-            "Save settings",
-            true,
-            true,
-        ) {
-            self.draft.port = self.port.trim().parse().unwrap_or_default();
-            self.draft.exit = self.draft.exit.trim().to_ascii_uppercase();
-            self.draft.chain = self.draft.chain.trim().to_owned();
-            self.draft.custom_bridge = self.draft.custom_bridge.trim().to_owned();
-            if self.save(self.draft.clone()) {
-                self.settings = false;
+        if button(ui,rect(w-165.,h-67.,133.,40.),"apply","Save settings",true,true){
+            self.draft.port=self.port.trim().parse().unwrap_or_default();
+            self.draft.exit=self.draft.exit.trim().to_ascii_uppercase();
+            self.draft.chain=self.draft.chain.trim().to_owned();
+            self.draft.custom_bridge=self.draft.custom_bridge.trim().to_owned();
+            let switch=online&&self.cfg.exit!=self.draft.exit;
+            if self.save(self.draft.clone()){
+                if switch {let _=self.tx.send(Command::Exit(self.cfg.exit.clone()));}
+                self.settings=false;
             }
         }
     }
 }
 
-fn field(ui: &mut Ui, area: Rect, s: &mut String, hint: &str) {
-    panel(ui.painter(), area, 9, CARD, BORDER);
-    ui.put(
-        area,
-        TextEdit::singleline(s)
-            .frame(false)
-            .text_color(WHITE)
-            .font(FontId::proportional(16.))
-            .margin(Margin::symmetric(10, 9))
-            .hint_text(RichText::new(hint).color(MUTED))
-            .char_limit(4096),
-    );
+fn section(ui:&mut Ui,text:&str){ui.label(RichText::new(text).size(22.).color(WHITE));ui.add_space(2.);}
+fn caption(ui:&mut Ui,text:&str){ui.label(RichText::new(text).size(12.).color(PURPLE));}
+fn help(ui:&mut Ui,text:&str){ui.label(RichText::new(text).size(14.).color(MUTED));}
+fn edit_line(ui:&mut Ui,s:&mut String,hint:&str){
+    ui.add(TextEdit::singleline(s).desired_width(f32::INFINITY).margin(Margin::symmetric(10,8)).hint_text(hint));
+}
+fn multiline(ui:&mut Ui,s:&mut String,hint:&str,rows:usize){
+    ui.add(TextEdit::multiline(s).desired_width(f32::INFINITY).desired_rows(rows).font(TextStyle::Monospace).margin(Margin::symmetric(12,9)).hint_text(hint));
+}
+fn toggle_app(items:&mut String,name:&str,on:bool){
+    let mut list=items.lines().map(str::trim).filter(|s|!s.is_empty()&&!s.eq_ignore_ascii_case(name)).collect::<Vec<_>>();
+    if on{list.push(name);}
+    *items=list.join("\n");
+}
+#[cfg(windows)]
+fn show_folder(path:&std::path::Path){
+    if let Some(root)=std::env::var_os("SystemRoot"){let _=std::process::Command::new(PathBuf::from(root).join("explorer.exe")).arg(path).spawn();}
+}
+#[cfg(not(windows))]
+fn show_folder(_:&std::path::Path){}
+#[cfg(not(windows))]
+fn running_apps()->Vec<String>{Vec::new()}
+#[cfg(windows)]
+fn running_apps()->Vec<String>{
+    use std::os::windows::process::CommandExt;
+    let Some(root)=std::env::var_os("SystemRoot") else{return vec![]};
+    let Ok(data)=std::process::Command::new(PathBuf::from(root).join("System32/tasklist.exe")).creation_flags(0x08000000).args(["/fo","csv","/nh"]).output() else{return vec![]};
+    String::from_utf8_lossy(&data.stdout).lines().filter_map(|s|s.strip_prefix('"')?.split('"').next()).filter(|s|s.to_lowercase().ends_with(".exe")).map(str::to_owned).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         let s = self.shared.lock().unwrap().clone();
+        if !self.preview{
+            self.maintenance.poll(ctx,&self.cfg,s.phase==Phase::Online,matches!(s.phase,Phase::Idle|Phase::Error),self.active_port);
+        }
         let (status, color) = match s.phase {
+            Phase::Online if !s.message.is_empty()=>("CHECK FAILED",RED),
             Phase::Connecting => ("CONNECTING", GOLD),
             Phase::Online => ("CONNECTED", MINT),
             Phase::Error => ("FAILED", RED),
@@ -715,15 +823,18 @@ impl eframe::App for App {
                 p.circle_filled(pos2(w - 256., 36.), 4., color);
                 label(&p, w - 243., 36., status, 12., color);
                 if self.settings {
-                    self.preferences(ui, w, h);
+                    self.preferences(ui,w,h,&s);
                 } else {
-                    let idle = matches!(s.phase, Phase::Idle | Phase::Error);
+                    if let Some(v)=&self.maintenance.update {
+                        let title=format!("Update {}",v.tag);
+                        if button(ui,rect(w-422.,18.,132.,36.),"update",&title,true,true){self.edit();self.page=6;}
+                    }
                     if button(
                         ui,
                         rect(w - 135., 18., 105., 36.),
                         "settings",
                         "Settings",
-                        idle,
+                        true,
                         false,
                     ) {
                         self.edit();
@@ -764,7 +875,7 @@ impl eframe::App for App {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 } else {
                     self.edit();
-                    self.draft.transport = Transport::Custom;
+                    self.page=0;
                     self.frame = 6;
                 }
             }
@@ -772,13 +883,14 @@ impl eframe::App for App {
         } else {
             // The window sleeps between events when offline.
             let delay = match s.phase {
-                Phase::Connecting => Some(50),
+                Phase::Connecting => Some(if self.cfg.economy{220}else{100}),
                 Phase::Stopping => Some(180),
-                Phase::Online => Some(if s.measuring { 160 } else { 1000 }),
+                Phase::Online => Some(if s.measuring { 200 } else if self.cfg.economy{3000}else{1000}),
                 _ => None,
             };
             if let Some(ms) = delay {
-                ctx.request_repaint_after(Duration::from_millis(ms));
+                let minimized=ctx.input(|i|i.viewport().minimized==Some(true));
+                ctx.request_repaint_after(Duration::from_millis(if minimized{5000}else{ms}));
             }
             if ctx.input(|i| {
                 i.pointer.any_released() || i.key_released(Key::Enter) || i.key_released(Key::Space)
