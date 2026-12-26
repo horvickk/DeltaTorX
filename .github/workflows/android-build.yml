@@ -35,6 +35,14 @@ jobs:
       - name: Run unit tests and build debug APK
         run: ./Android/gradlew -p Android testDebugUnitTest assembleDebug --no-daemon
 
+      - name: Verify native libraries and APK alignment for 16 KB pages
+        run: |
+          set -euo pipefail
+          python3 Android/scripts/check-apk-alignment.py Android/app/build/outputs/apk/debug/*.apk
+          for apk in Android/app/build/outputs/apk/debug/*.apk; do
+            "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 "$apk"
+          done
+
       - name: Package the three artifacts
         run: |
           set -euo pipefail

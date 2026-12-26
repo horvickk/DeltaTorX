@@ -115,6 +115,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -444,6 +445,7 @@ private fun MainScreen(
     // After handoff the chain owns the interface and the plain VPN state is reset.
     val connected = state.connected || chain.status == AppState.ChainStatus.CONNECTED
     val torRunning = state.torRunning
+    val ping = AppState.pingTarget(state, chain)
     val scAnimated by animateColorAsState(sc, tween(450), label = "stateColor")
 
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -585,15 +587,11 @@ private fun MainScreen(
                     state.socksEndpoint.isNotEmpty() -> "SOCKS5"
                     else -> state.transport
                 },
-                ping = when {
-                    chain.status == AppState.ChainStatus.CONNECTED -> pingLabel(chain.pingMs)
-                    state.connected || state.socksEndpoint.isNotEmpty() -> pingLabel(state.pingMs)
-                    else -> null
-                },
+                ping = ping,
                 peak = peakPct(state.connecting, state.torRunning, state.transports),
                 sc = scAnimated,
                 hasError = state.error != null,
-                modifier = Modifier.align(Alignment.Center).offset(y = (-112).dp)
+                modifier = Modifier.align(Alignment.Center).offset(y = if (ping == null) (-112).dp else (-132).dp)
             )
 
             RingButton(
@@ -1506,8 +1504,6 @@ private fun sublineFor(
     torRunning: Boolean,
     reconnecting: Boolean,
     stopping: Boolean,
-    transport: String,
-    ping: String?,
     peak: Int,
     hasError: Boolean
 ): String = when {
@@ -1515,7 +1511,6 @@ private fun sublineFor(
     hasError -> "BOOTSTRAP FAILED"
     connecting -> "TUNNEL BOOTSTRAPPING \u00b7 $peak%"
     reconnecting -> "RESTORING THE TUNNEL"
-    ping != null -> "${transport.uppercase()} \u00b7 $ping"
     torRunning -> "TOR RUNNING \u00b7 VPN PAUSED"
     else -> "YOUR PRIVATE GATEWAY"
 }
@@ -1703,7 +1698,7 @@ private fun StateBlock(
     reconnecting: Boolean,
     stopping: Boolean,
     transport: String,
-    ping: String?,
+    ping: AppState.PingTarget?,
     peak: Int,
     sc: Color,
     hasError: Boolean,
@@ -1711,7 +1706,7 @@ private fun StateBlock(
 ) {
     val word = wordFor(connecting, torRunning, connected, reconnecting, stopping, hasError)
     val sub = if (chainConnecting && !stopping) "NEGOTIATING PROXY CHAIN"
-        else sublineFor(connecting, torRunning, reconnecting, stopping, transport, ping, peak, hasError)
+        else sublineFor(connecting, torRunning, reconnecting, stopping, peak, hasError)
     val subColor by animateColorAsState(
         when {
             stopping || reconnecting -> DeltaTor.AmberLight
@@ -1743,16 +1738,69 @@ private fun StateBlock(
                 )
             )
         }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            sub,
-            style = MaterialTheme.typography.labelSmall.copy(
-                letterSpacing = 1.4.sp,
-                fontWeight = FontWeight.Bold
-            ),
-            color = subColor,
-            textAlign = TextAlign.Center
+        val labelStyle = MaterialTheme.typography.labelSmall.copy(
+            letterSpacing = 1.4.sp,
+            fontWeight = FontWeight.Bold
         )
+        if (ping == null) {
+            Spacer(Modifier.height(8.dp))
+            Text(sub, style = labelStyle, color = subColor, textAlign = TextAlign.Center)
+        } else {
+            Row(
+                Modifier.padding(horizontal = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    transport.uppercase(),
+                    modifier = Modifier.weight(1f, fill = false),
+                    style = labelStyle,
+                    color = subColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                PingButton(ping)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PingButton(target: AppState.PingTarget) {
+    val enabled = target.ms != null
+    val color = if (enabled) DeltaTor.AccentLight else DeltaTor.Muted
+    val shape = RoundedCornerShape(50)
+    Box(
+        Modifier
+            .heightIn(min = 48.dp)
+            .clip(shape)
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = stringResource(R.string.ping_refresh)
+            ) { target.requests.request() },
+        contentAlignment = Alignment.Center
+    ) {
+        Row(
+            Modifier
+                .background(DeltaTor.Surface, shape)
+                .border(1.dp, color.copy(alpha = 0.6f), shape)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (enabled) {
+                Text("↻", color = color, fontSize = 16.sp, lineHeight = 16.sp)
+            } else {
+                CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = color)
+            }
+            Text(
+                pingLabel(target.ms),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = color,
+                maxLines = 1
+            )
+        }
     }
 }
 

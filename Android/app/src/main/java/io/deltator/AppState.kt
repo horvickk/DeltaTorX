@@ -146,6 +146,19 @@ object AppState {
         val testTotal: Int = -1,
     )
 
+    internal val torPings = PingRequests()
+    internal val chainPings = PingRequests()
+
+    internal data class PingTarget(val requests: PingRequests, val ms: Long?)
+
+    internal fun pingTarget(vpn: VpnState, chain: ChainState): PingTarget? = when {
+        vpn.stopping || vpn.connecting || vpn.reconnecting || vpn.error != null -> null
+        chain.status == ChainStatus.CONNECTING || chain.status == ChainStatus.STOPPING -> null
+        chain.status == ChainStatus.CONNECTED -> PingTarget(chainPings, chain.pingMs)
+        vpn.connected || vpn.socksEndpoint.isNotEmpty() -> PingTarget(torPings, vpn.pingMs)
+        else -> null
+    }
+
     private val _chainState = MutableStateFlow(ChainState())
     val chainState: StateFlow<ChainState> = _chainState.asStateFlow()
 

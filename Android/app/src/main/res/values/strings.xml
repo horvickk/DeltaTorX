@@ -13,6 +13,7 @@
     <string name="chain_retry">Try again</string>
     <string name="chain_failed">Unreachable</string>
     <string name="chain_testing">TESTING %1$d/%2$d</string>
+    <string name="ping_refresh">Measure ping again</string>
     <string name="ping_measuring">PING …</string>
     <string name="ping_result">PING %1$d ms</string>
     <string name="ping_unavailable">PING N/A</string>

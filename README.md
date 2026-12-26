@@ -32,7 +32,7 @@ No account, no registration, no setup: install, tap the ring, you are on Tor.
 
 ### A faster Tor core
 
-The bundled Tor is the [Delta-Kronecker/tor](https://github.com/Delta-Kronecker/tor) fork,
+The bundled Tor is the [Delta-Kronecker/tor](https://github.com/the-Delta-Kronecker/tor) fork,
 built for speed rather than parity with stock defaults:
 
 - **Conflux multi-path streams** — traffic flows over linked multi-leg circuits; the fork
@@ -164,7 +164,7 @@ turns the memory twin off for single-transport connects.
 
 ### The Tor fork
 
-The core is built from [Delta-Kronecker/tor](https://github.com/Delta-Kronecker/tor).
+The core is built from [Delta-Kronecker/tor](https://github.com/the-Delta-Kronecker/tor).
 Beyond stock Tor it carries the Conflux management surface — `ConfluxEnabled`,
 `ConfluxClientUX`, `ConfluxNumSets`, `ConfluxNumLinkedSets`, `ConfluxNumLegs`,
 `ConfluxSetSelection`, `ConfluxSetRttPct` as real torrc options — which the shipped
@@ -199,8 +199,12 @@ port, steering existing circuits without a reconnect.
 
 The initial Tor ping measures a SOCKS5 TCP connection to `1.1.1.1:443` through the
 active Tor core. In VPN mode the existing health checks refresh this value. In
-proxy-only mode it runs once. A refused destination shows `PING N/A`. The app
+proxy-only mode it runs once per connection. A refused destination shows `PING N/A`. The app
 reduces idle checks and reads traffic counters every 15 seconds with the screen off.
+
+Tap **↻ PING** next to the transport to repeat the measurement on the current
+connection. The button waits for the current probe to finish. A manual test
+does not start a new connection, trigger recovery or reset the health-check timer.
 
 Proxy Chain opens the [SSTP list](https://github.com/the-Delta-Kronecker/Vpn-Gate)
 and falls back to the [VPN Gate directory](https://www.vpngate.net/api/iphone/).
@@ -232,6 +236,13 @@ build files (`compileSdk 36`, `ndk 29.0.14206865`, JDK 17).
 Native code lives in `Android/app/src/main/cpp`: `hev-socks5-tunnel` is vendored and built
 with `ndk-build`; `Application.mk` sets `APP_ABI := arm64-v8a armeabi-v7a x86 x86_64`.
 
+The ARM64 Tor executable uses 16 KB load alignment. To rebuild the bundled
+Delta Tor 0.4.9.11 core on Linux, set `ANDROID_NDK_HOME` to NDK r27c and run
+`bash Android/scripts/build-tor-arm64.sh` from the repository root. The output
+`libtor.so` is the executable for `Android/app/src/main/jniLibs/arm64-v8a/`.
+Android extracts it at install time so the service can launch it. Both APK
+workflows check every 64-bit ELF load segment and run `zipalign -c -P 16`.
+
 Release signing reads the keystore from `ANDROID_KEYSTORE_FILE` plus the
 `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_PASSWORD`, `ANDROID_KEY_ALIAS` and
 `ANDROID_KEYSTORE_STORE_TYPE` environment variables. For a local build, drop an ignored
@@ -243,6 +254,7 @@ keystore.
 | Workflow | Trigger | Does |
 |---|---|---|
 | `android-build.yml` | push to `main`/`android`/`test`, manual | unit tests, debug APK, sources and native symbols as artifacts |
+| `tor-arm64.yml` | manual | rebuild the ARM64 core as a reviewable artifact |
 | `release.yml` | tag `v*`, manual with a tag input | signed APKs, signature verification, GitHub release |
 
 Debug builds use `io.horvickk.deltator.debug` and install alongside the release

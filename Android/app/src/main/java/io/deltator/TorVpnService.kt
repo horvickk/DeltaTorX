@@ -783,10 +783,13 @@ class TorVpnService : VpnService() {
             bytesAtLastProbe = 0L
             startExitLocator(proxyHost, proxyPort)
             linkWatchJob?.cancel()
-            linkWatchJob = serviceScope.launch { measureTunnel() }
+            linkWatchJob = serviceScope.launch {
+                measureTunnel()
+                AppState.torPings.listen { measureOnDemand() }
+            }
             Log.i(TAG, "Proxy mode ready. Winner: ${w.name}, SOCKS5 at $endpoint")
             Log.endSession("proxy ready via ${w.name}")
-            // A proxy has no TUN traffic counters. Only run the initial ping.
+            // A proxy has no TUN traffic counters. No periodic checks in this mode.
             return
         }
 
@@ -1465,7 +1468,10 @@ class TorVpnService : VpnService() {
                 // already failing is watched closely.
                 val urgent = before.reconnecting || !linkUp || failedProbes > 0
                 // Measure immediately on connect, then reuse the existing health checks.
-                if (!first) delay(if (urgent) PROBE_INTERVAL_MS else healthyInterval())
+                if (!first) {
+                    val interval = if (urgent) PROBE_INTERVAL_MS else healthyInterval()
+                    AppState.torPings.listen(interval) { measureOnDemand() }
+                }
                 first = false
 
                 val state = AppState.state.value
@@ -1554,6 +1560,14 @@ class TorVpnService : VpnService() {
         quietProbes < 2 -> PROBE_INTERVAL_HEALTHY_MS
         quietProbes < 5 -> PROBE_INTERVAL_QUIET_MS
         else -> PROBE_INTERVAL_IDLE_MS
+    }
+
+    /** A manual timeout is diagnostic only. Recovery belongs to the health checks. */
+    private suspend fun measureOnDemand() {
+        val state = AppState.state.value
+        if (AppState.pingTarget(state, AppState.chainState.value)?.requests !== AppState.torPings) return
+        AppState.update { if (it.connectedAtMillis == state.connectedAtMillis) it.copy(pingMs = null) else it }
+        measureTunnel()
     }
 
     /** A refusal means Tor answered. Only silence or a broken protocol counts as dead. */

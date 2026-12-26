@@ -303,9 +303,20 @@ class SstpChainEngine(private val service: TorVpnService) {
             // The app itself is excluded from the TUN. Echo over this exact session
             // instead of hoping a URL request finds the right VPN network.
             sessionScope.launch(bridge.handler) {
-                val ping = session.measurePing()
-                if (this.isActive && controller === session && !deliberate.get() && !ended.isCompleted) {
-                    setChain { if (it.status == AppState.ChainStatus.CONNECTED) it.copy(pingMs = ping) else it }
+                fun current() = this.isActive && controller === session && !deliberate.get() && !ended.isCompleted
+                suspend fun measure() {
+                    if (!current()) return
+                    val ping = session.measurePing()
+                    if (current()) {
+                        setChain { if (it.status == AppState.ChainStatus.CONNECTED) it.copy(pingMs = ping) else it }
+                    }
+                }
+                measure()
+                AppState.chainPings.listen {
+                    if (current()) {
+                        AppState.updateChain { it.copy(pingMs = null) }
+                        measure()
+                    }
                 }
             }
             return Outcome(true, ended.await())
