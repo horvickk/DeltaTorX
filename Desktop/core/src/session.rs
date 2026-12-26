@@ -515,7 +515,7 @@ pub fn self_test(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
         cfg.mode = mode;
         cfg.split=crate::Split::Only;
         cfg.processes="example.exe".into();
-        cfg.routes="block domain:ads.example\nbypass ip:192.0.2.0/24\nproxy protocol:tls".into();
+        cfg.routes="block geosite:category-ads-all\nbypass geoip:ru\nbypass geosite:category-ru\nblock domain:ads.example\nbypass ip:192.0.2.0/24\nproxy protocol:tls".into();
         for chain in ["relay.example:1080", ""] {
             cfg.chain = chain.into();
             let routing = route::configuration(&cfg, dummy, engines)?;

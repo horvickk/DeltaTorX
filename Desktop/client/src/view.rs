@@ -138,6 +138,7 @@ pub struct App {
     frame: u32,
     idle_test:Option<Instant>,
     page:usize,
+    region:usize,
     maintenance:crate::maintenance::Maintenance,
     apps:Vec<String>,
     query:String,
@@ -174,7 +175,7 @@ impl App {
             settings: false,
             maintenance:crate::maintenance::Maintenance::new(file.parent().unwrap().to_path_buf()),
             active_port:settings.port,
-            page:0,apps:Vec::new(),query:String::new(),log_query:String::new(),
+            page:0,region:0,apps:Vec::new(),query:String::new(),log_query:String::new(),
             file,
             tx,
             shared,
@@ -670,14 +671,30 @@ impl App {
                     2=>{
                         section(ui,"Routing rules");
                         help(ui,"The first matching rule wins. Use proxy, bypass or block. Bypass sends matching traffic outside Tor. Unmatched TCP uses the selected chain.");
-                        caption(ui,"ADD A RULE");
+                        let presets=[
+                            ("Russia","ru","geosite:category-ru geosite:category-gov-ru geosite:yandex geosite:vk geosite:mailru domain:su domain:xn--p1ai domain:xn--80adxhks domain:xn--p1acf domain:xn--d1acj3b domain:xn--80asehdb domain:xn--80aswg domain:xn--c1avg domain:xn--j1aef domain:moscow domain:tatar domain:yandex"),
+                            ("Belarus","by","domain:xn--90ais"),("Kazakhstan","kz","domain:xn--80ao21a"),
+                            ("Uzbekistan","uz",""),("Ukraine","ua","domain:xn--j1amh"),
+                            ("Iran","ir","geosite:category-ir domain:xn--mgba3a4f16a"),
+                            ("China","cn","geosite:cn geosite:geolocation-cn domain:xn--fiqs8s"),("Turkey","tr",""),("Turkmenistan","tm","")
+                        ];
                         ui.horizontal_wrapped(|ui|{
-                            for (name,rule) in [("Local network","bypass ip:192.168.0.0/16"),("BitTorrent","bypass protocol:bittorrent"),("Block QUIC","block protocol:quic"),("Russian domains","bypass domain:ru\nbypass domain:su\nbypass domain:xn--p1ai") ]{
-                                if ui.button(name).clicked(){if !self.draft.routes.is_empty(){self.draft.routes.push('\n')}self.draft.routes.push_str(rule)}
+                            ComboBox::from_id_salt("region").selected_text(presets[self.region].0).show_ui(ui,|ui|{
+                                for(i,(name,_,_)) in presets.iter().enumerate(){ui.selectable_value(&mut self.region,i,*name);}
+                            });
+                            if ui.button("Add country bypass").clicked(){
+                                let (_,code,rules)=presets[self.region];
+                                for r in format!("domain:{code} geoip:{code} {rules}").split_whitespace(){add_rule(&mut self.draft.routes,&format!("bypass {r}"))}
+                            }
+                            if ui.button("Block ads").clicked(){add_rule(&mut self.draft.routes,"block geosite:category-ads-all");}
+                        });
+                        ui.horizontal_wrapped(|ui|{
+                            for (name,rule) in [("Local network","bypass ip:192.168.0.0/16"),("BitTorrent","bypass protocol:bittorrent"),("Block QUIC","block protocol:quic") ]{
+                                if ui.button(name).clicked(){add_rule(&mut self.draft.routes,rule)}
                             }
                         });
                         multiline(ui,&mut self.draft.routes,"block domain:ads.example\nproxy full:example.org\nbypass ip:192.168.0.0/16",7);
-                        help(ui,"One per line. Filters include domain, full, keyword, regexp, ip, port and protocol. Use # for comments. Split tunneling takes priority.");
+                        help(ui,"One per line. Filters include domain, full, keyword, regexp, geoip, geosite, ip, port and protocol. Use # for comments. Split tunneling takes priority.");
                     }
                     3=>{
                         section(ui,"Split tunneling");
@@ -783,6 +800,12 @@ fn edit_line(ui:&mut Ui,s:&mut String,hint:&str){
 }
 fn multiline(ui:&mut Ui,s:&mut String,hint:&str,rows:usize){
     ui.add(TextEdit::multiline(s).desired_width(f32::INFINITY).desired_rows(rows).font(TextStyle::Monospace).margin(Margin::symmetric(12,9)).hint_text(hint));
+}
+fn add_rule(items:&mut String,rule:&str){
+    if !items.lines().any(|r|r==rule){
+        if !items.is_empty()&&!items.ends_with('\n'){items.push('\n')}
+        items.push_str(rule);
+    }
 }
 fn toggle_app(items:&mut String,name:&str,on:bool){
     let mut list=items.lines().map(str::trim).filter(|s|!s.is_empty()&&!s.eq_ignore_ascii_case(name)).collect::<Vec<_>>();

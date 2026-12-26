@@ -38,6 +38,9 @@ pub fn rules(cfg:&Profile,last:&str)->io::Result<Vec<Value>>{
                 let field=if typ=="domain"{"domain_suffix"}else{"domain"};
                 r[field]=v.trim_start_matches('.').into()
             }
+            "geoip"|"geosite" if v.len()<=100 && v.bytes().all(|b|b.is_ascii_alphanumeric()||b"-_@!".contains(&b))=>{
+                r["rule_set"]=format!("{typ}-{}",v.to_ascii_lowercase()).into();
+            }
             "keyword"=>r["domain_keyword"]=v.into(),
             "regexp"=>r["domain_regex"]=v.into(),
             "ip"|"cidr"=>{
@@ -83,7 +86,7 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
             "address":["172.28.97.1/30","fd8a:9f05:79e::1/126"],
             "auto_route":true,"strict_route":true,"stack":"system","mtu":1400,"dns_mode":"hijack","dns_address":["172.28.97.2","fd8a:9f05:79e::2"]
         }));
-        let paths = ["tor/tor", "tor/pluggable_transports/lyrebird"].map(|file| {
+        let paths = ["tor/tor", "tor/pluggable_transports/lyrebird","dnstt-client"].map(|file| {
             let path = engines.join(format!("{file}{}", std::env::consts::EXE_SUFFIX));
             let full=path.to_string_lossy()
                 .trim_start_matches(r"\\?\")
@@ -91,7 +94,7 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
             let escaped = full.chars().flat_map(|c| if r"\.+*?()|[]{}^$".contains(c) {vec!['\\',c]} else {vec![c]}).collect::<String>();
             format!("(?i)^{escaped}$")
         });
-        // Only the two bundled transport programs may leave via the physical interface.
+        // Only the bundled transport programs may leave via the physical interface.
         rules.push(
             json!({"inbound":"tunnel","process_path_regex":paths,"action":"route","outbound":"uplink"}),
         );
@@ -107,13 +110,20 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
     if custom.iter().any(|r|r.get("protocol").is_some()){
         rules.push(json!({"action":"sniff","timeout":"250ms"}));
     }
+    let names=custom.iter().filter_map(|r|r["rule_set"].as_str()).collect::<std::collections::BTreeSet<_>>();
+    let mut sets=vec![];
+    for name in names{
+        let path=engines.join("rules").join(format!("{name}.srs"));
+        if !path.is_file(){return Err(invalid(format!("Missing rule set {name}.")))}
+        sets.push(json!({"type":"local","tag":name,"format":"binary","path":path}));
+    }
     rules.extend(custom);
     // Tor carries TCP. Never fall back to a direct connection for unsupported UDP.
     rules.push(json!({"network":"udp","action":"reject"}));
     let mut data = json!({
         "log":{"level":"warn"},
         "inbounds":inbounds,"outbounds":outbounds,
-        "route":{"auto_detect_interface":tun,"rules":rules,"final":last}
+        "route":{"auto_detect_interface":tun,"rule_set":sets,"rules":rules,"final":last}
     });
     if direct {
         // A/AAAA answers are synthetic. Restore the original hostname on the
