@@ -586,7 +586,8 @@ impl App {
             Transport::Snowflake=>"Use the bundled Snowflake bridges.",
             Transport::Obfs4=>"Use the bundled obfs4 bridges.",
             Transport::WebTunnel=>"Use the bundled WebTunnel bridges.",
-            Transport::Custom=>"Paste a single bridge line. It is stored locally in settings.json.",
+            Transport::Custom=>"Paste bridge lines. They are stored locally in settings.json.",
+            _=>"Choose a bridge list.",
         };
         let galley = p.layout(info.into(), FontId::proportional(14.), MUTED, col - 10.);
         p.galley(pos2(left, 350.), galley, MUTED);

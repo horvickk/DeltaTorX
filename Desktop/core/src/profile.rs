@@ -183,7 +183,7 @@ impl Profile {
     }
 }
 
-fn bridge_line(raw: &str) -> io::Result<(&str, &str)> {
+pub(crate) fn bridge_line(raw: &str) -> io::Result<(&str, &str)> {
     if raw.len() > 4096
         || raw
             .chars()
