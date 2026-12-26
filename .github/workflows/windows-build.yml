@@ -1,24 +1,36 @@
-name: Windows source review
+name: Build Windows
 on:
   push:
     branches: [windows]
 permissions:
   contents: read
 jobs:
-  source:
-    runs-on: ubuntu-latest
+  build:
+    runs-on: windows-2022
+    defaults:
+      run:
+        working-directory: Desktop
+        shell: pwsh
     steps:
       - uses: actions/checkout@v4
         with:
-          repository: the-Delta-Kronecker/Delta-Tor
-          ref: e77edc4c727141cbc3f5b95b959dac42d875a664
           persist-credentials: false
-          sparse-checkout: Windows
-      - run: |
-          test "$(git rev-parse HEAD:Windows)" = 31066bd816e24c17943ee110860c6524ba759c0e
-          git archive -o windows-source.tar HEAD Windows LICENSE
+      - run: cargo generate-lockfile
       - uses: actions/upload-artifact@v4
         with:
-          name: windows-source
-          path: windows-source.tar
-          retention-days: 1
+          name: dependency-lock
+          path: Desktop/Cargo.lock
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            Desktop/target
+            Desktop/cache
+          key: dt-win64-1-${{ hashFiles('Desktop/**/Cargo.toml') }}
+      - run: ./tools/engines.ps1
+      - run: |
+          Get-Content vendor/tor/pluggable_transports/pt_config.json -TotalCount 6 -ErrorAction SilentlyContinue
+          vendor/tor/tor.exe --version
+          vendor/sing-box.exe version
+      - run: cargo build --locked --release
