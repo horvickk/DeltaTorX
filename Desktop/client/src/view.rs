@@ -88,6 +88,7 @@ impl App {
         visuals.selection.bg_fill=C::from_rgb(83,68,156);
         visuals.extreme_bg_color=C::from_rgb(9,12,22);
         visuals.widgets.inactive.bg_stroke=Stroke::new(1.0_f32,BORDER);
+        cc.egui_ctx.set_theme(Theme::Dark);
         cc.egui_ctx.set_visuals(visuals);
         Self{cfg:settings.clone(),draft:settings.clone(),port:settings.port.to_string(),settings:false,file,tx,shared,error:String::new(),copied:None,preview,frame:0}
     }
@@ -124,7 +125,7 @@ impl App {
         let start=0.514*w;
         let width=w-start-30.;
         let base=h-132.;
-        let y=96.+(base-462.)*0.35;
+        let y=if s.phase==Phase::Error || !self.error.is_empty(){81.}else{96.+(base-462.)*0.35};
         label(&p,start,y,"CONNECTION MODE",12.,MUTED);
         for (i,(mode,name,desc)) in [
             (Mode::System,"System proxy","Apps that use Windows proxy settings"),
@@ -229,7 +230,9 @@ impl App {
         let message=if !self.error.is_empty(){&self.error}else{&s.message};
         if !message.is_empty(){
             let galley=p.layout(message.to_string(),FontId::proportional(14.),RED,w-80.);
-            p.galley(pos2((w-galley.size().x)/2.,base-galley.size().y-9.),galley,RED);
+            let area=rect(30.,base-galley.size().y-19.,w-60.,galley.size().y+14.);
+            panel(&p,area,9,C::from_rgb(50,25,37),RED.gamma_multiply(0.5));
+            p.galley(pos2((w-galley.size().x)/2.,area.top()+7.),galley,RED);
         }
         let card=rect(30.,base,w-60.,103.);
         panel(&p,card,17,CARD,BORDER);
@@ -315,8 +318,9 @@ impl App {
 }
 
 fn field(ui:&mut Ui,area:Rect,s:&mut String,hint:&str){
-    ui.put(area,TextEdit::singleline(s).font(FontId::proportional(16.))
-        .margin(Margin::symmetric(10,9)).hint_text(hint).char_limit(4096));
+    panel(ui.painter(), area, 9, CARD, BORDER);
+    ui.put(area,TextEdit::singleline(s).frame(false).text_color(WHITE).font(FontId::proportional(16.))
+        .margin(Margin::symmetric(10,9)).hint_text(RichText::new(hint).color(MUTED)).char_limit(4096));
 }
 
 impl eframe::App for App {

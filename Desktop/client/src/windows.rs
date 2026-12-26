@@ -131,3 +131,25 @@ pub fn install(root:&Path,port:u16)->io::Result<Box<dyn Send>>{
     }
     Ok(Box::new(guard))
 }
+
+
+#[test]
+fn hosted_proxy_round_trip() {
+    // Opt in only on the disposable Windows runner. Never modify a developer's proxy.
+    if std::env::var("RUNNER_ENVIRONMENT").as_deref()!=Ok("github-hosted")
+        || std::env::var("DTX_TEST_WINDOWS_PROXY").as_deref()!=Ok("1") {return;}
+    let dir=std::env::temp_dir().join(format!("DTX proxy {}",std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let before=read().unwrap();
+    let socket=std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port=socket.local_addr().unwrap().port();
+    let guard=install(&dir,port).unwrap();
+    let during=read().unwrap();
+    drop(guard);
+    let after=read().unwrap();
+    assert_eq!(during.server,format!("127.0.0.1:{port}"));
+    assert_eq!(before,after);
+    assert!(!dir.join("proxy-restore.json").exists());
+    fs::remove_dir(dir).unwrap();
+    println!("WinINet settings restored on hosted Windows runner.");
+}

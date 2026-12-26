@@ -50,6 +50,7 @@ jobs:
         run: ./tools/stage.ps1
       - name: Test Rust core and bundled executables offline
         run: |
+          $env:DTX_TEST_WINDOWS_PROXY = '1'
           $env:DELTATORX_TEST_ENGINES = (Resolve-Path 'dist/DeltaTorX/engines').Path
           cargo test --workspace --locked --release -- --nocapture
       - name: Render the native Windows UI

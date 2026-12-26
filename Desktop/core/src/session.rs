@@ -252,6 +252,7 @@ pub fn self_test(host:&impl Host,engines:&Path,root:&Path)->io::Result<()>{
     }
     let mut router=launch(host,&engine(engines,"sing-box"),root,&["run","-c","route.json"])?;
     wait_for_proxy(&mut router,cfg.port)?;
+    crate::loopback::verify(cfg.port,listener)?;
     println!("All profiles and loopback listener verified.");
     Ok(())
 }
