@@ -44,26 +44,46 @@ impl Transport {
         }
     }
 
-    pub const RACERS:[Self;7]=[Self::Direct,Self::Obfs4,Self::WebTunnel,Self::Snowflake,Self::Vanilla,Self::Meek,Self::Dnstt];
+    pub const RACERS: [Self; 7] = [
+        Self::Direct,
+        Self::Obfs4,
+        Self::WebTunnel,
+        Self::Snowflake,
+        Self::Vanilla,
+        Self::Meek,
+        Self::Dnstt,
+    ];
 
-    pub fn files(self)-> &'static [&'static str]{
+    pub fn files(self) -> &'static [&'static str] {
         match self {
-            Self::Obfs4=>&["obfs4"],
-            Self::Snowflake=>&["snowflake"],
-            Self::WebTunnel=>&["webtunnel","webtunnel_ipv6"],
-            Self::Vanilla=>&["vanilla"],
-            Self::Meek=>&["meek_lite"],
-            Self::Fresh=>&["obfs4_72h","vanilla_72h","webtunnel_72h","obfs4_ipv6_72h","vanilla_ipv6_72h","webtunnel_ipv6_72h"],
-            Self::Combined=>&["obfs4","vanilla","webtunnel","webtunnel_ipv6"],
-            _=>&[]
+            Self::Obfs4 => &["obfs4"],
+            Self::Snowflake => &["snowflake"],
+            Self::WebTunnel => &["webtunnel", "webtunnel_ipv6"],
+            Self::Vanilla => &["vanilla"],
+            Self::Meek => &["meek_lite"],
+            Self::Fresh => &[
+                "obfs4_72h",
+                "vanilla_72h",
+                "webtunnel_72h",
+                "obfs4_ipv6_72h",
+                "vanilla_ipv6_72h",
+                "webtunnel_ipv6_72h",
+            ],
+            Self::Combined => &["obfs4", "vanilla", "webtunnel", "webtunnel_ipv6"],
+            _ => &[],
         }
     }
 }
 
 pub const DEFAULT_TORRC:&str="MaxCircuitDirtiness 600\nNewCircuitPeriod 30\nSocksTimeout 60\nAvoidDiskWrites 1\nConfluxEnabled auto";
 
-#[derive(Clone,Copy,PartialEq,Eq,Debug,Default,Serialize,Deserialize)]
-pub enum Split {#[default] Off, Bypass, Only}
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+pub enum Split {
+    #[default]
+    Off,
+    Bypass,
+    Only,
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -75,16 +95,16 @@ pub struct Profile {
     pub custom_bridge: String,
     pub chain: String,
     pub racers: Vec<Transport>,
-    pub memory:bool,
-    pub recovery:bool,
-    pub economy:bool,
-    pub logging:bool,
-    pub updates:bool,
-    pub bridge_updates:bool,
-    pub template:String,
-    pub split:Split,
-    pub processes:String,
-    pub routes:String,
+    pub memory: bool,
+    pub recovery: bool,
+    pub economy: bool,
+    pub logging: bool,
+    pub updates: bool,
+    pub bridge_updates: bool,
+    pub template: String,
+    pub split: Split,
+    pub processes: String,
+    pub routes: String,
 }
 
 impl Default for Profile {
@@ -96,9 +116,17 @@ impl Default for Profile {
             exit: String::new(),
             custom_bridge: String::new(),
             chain: String::new(),
-            racers:vec![Transport::Direct,Transport::Obfs4,Transport::Snowflake],
-            memory:true,recovery:true,economy:true,logging:true,updates:true,bridge_updates:true,
-            template:DEFAULT_TORRC.to_owned(),split:Split::Off,processes:String::new(),routes:String::new(),
+            racers: vec![Transport::Direct, Transport::Obfs4, Transport::Snowflake],
+            memory: true,
+            recovery: true,
+            economy: true,
+            logging: true,
+            updates: true,
+            bridge_updates: true,
+            template: DEFAULT_TORRC.to_owned(),
+            split: Split::Off,
+            processes: String::new(),
+            routes: String::new(),
         }
     }
 }
@@ -109,53 +137,128 @@ impl Profile {
             return Err(invalid("Choose a local port from 1024 to 65535."));
         }
         self.countries()?;
-        if self.racers.is_empty() || self.racers.len()>Transport::RACERS.len() || self.racers.iter().enumerate().any(|(i,t)| !Transport::RACERS.contains(t)||self.racers[..i].contains(t)){
+        if self.racers.is_empty()
+            || self.racers.len() > Transport::RACERS.len()
+            || self
+                .racers
+                .iter()
+                .enumerate()
+                .any(|(i, t)| !Transport::RACERS.contains(t) || self.racers[..i].contains(t))
+        {
             return Err(invalid("Select at least one Auto transport."));
         }
-        if self.transport==Transport::Custom {
-            if self.custom_bridge.len()>65536 || self.custom_bridge.trim().is_empty(){return Err(invalid("Enter at least one bridge, up to 64 KB."))}
-            for line in self.custom_bridge.lines().filter(|l|!l.trim().is_empty()){bridge_line(line)?;}
+        if self.transport == Transport::Custom {
+            if self.custom_bridge.len() > 65536 || self.custom_bridge.trim().is_empty() {
+                return Err(invalid("Enter at least one bridge, up to 64 KB."));
+            }
+            for line in self.custom_bridge.lines().filter(|l| !l.trim().is_empty()) {
+                bridge_line(line)?;
+            }
         }
-        if self.split!=Split::Off && self.processes.trim().is_empty(){return Err(invalid("Choose at least one application for split tunneling."))}
+        if self.split != Split::Off && self.processes.trim().is_empty() {
+            return Err(invalid(
+                "Choose at least one application for split tunneling.",
+            ));
+        }
         crate::route::processes(self)?;
-        crate::route::rules(self,"tor")?;
+        crate::route::rules(self, "tor")?;
         self.directives()?;
         self.relay()?;
         Ok(())
     }
 
-    pub fn candidates(&self,previous:Option<Transport>)->Vec<Transport>{
-        if self.transport!=Transport::Auto{return vec![self.transport]}
-        let mut list=self.racers.clone();
+    pub fn candidates(&self, previous: Option<Transport>) -> Vec<Transport> {
+        if self.transport != Transport::Auto {
+            return vec![self.transport];
+        }
+        let mut list = self.racers.clone();
         if self.memory {
-            if let Some(i)=list.iter().position(|t| Some(*t)==previous){list.swap(0,i)}
+            if let Some(i) = list.iter().position(|t| Some(*t) == previous) {
+                list.swap(0, i)
+            }
         }
         list
     }
 
-    pub fn countries(&self)->io::Result<String>{
-        let mut out=Vec::new();
-        for code in self.exit.split(|c:char|c==',' || c.is_whitespace()).filter(|s| !s.is_empty()){
-            if code.len()!=2 || !code.bytes().all(|c|c.is_ascii_alphabetic()) || out.len()>=32{
-                return Err(invalid("Use up to 32 two-letter exit country codes, for example DE, NL."));
+    pub fn countries(&self) -> io::Result<String> {
+        let mut out = Vec::new();
+        for code in self
+            .exit
+            .split(|c: char| c == ',' || c.is_whitespace())
+            .filter(|s| !s.is_empty())
+        {
+            if code.len() != 2 || !code.bytes().all(|c| c.is_ascii_alphabetic()) || out.len() >= 32
+            {
+                return Err(invalid(
+                    "Use up to 32 two-letter exit country codes, for example DE, NL.",
+                ));
             }
-            out.push(format!("{{{}}}",code.to_ascii_lowercase()))
+            out.push(format!("{{{}}}", code.to_ascii_lowercase()))
         }
         Ok(out.join(","))
     }
 
     // Local listeners, control authentication, plugins and file paths are
     // owned by the client. The editable subset can never replace them.
-    fn directives(&self)->io::Result<String>{
-        const ALLOWED:&[&str]=&["MaxCircuitDirtiness","NewCircuitPeriod","CircuitBuildTimeout","CircuitStreamTimeout","SocksTimeout","CircuitsAvailableTimeout","LearnCircuitBuildTimeout","ConfluxEnabled","ConfluxClientUX","ConnectionPadding","CircuitPadding","AvoidDiskWrites","UseMicrodescriptors","NumEntryGuards","NumDirectoryGuards","NumPrimaryGuards","KeepalivePeriod","FetchDirInfoEarly","FetchDirInfoExtraEarly","PathsNeededToBuildCircuits","MaxClientCircuitsPending","ClientBootstrapConsensusMaxInProgressTries","DormantOnFirstStartup","DormantCanceledByStartup","CircuitPriorityHalflife","Schedulers","StrictNodes","ClientUseIPv6","ClientPreferIPv6ORPort","ClientPreferIPv6DirPort"];
-        if self.template.len()>8192{return Err(invalid("Tor settings exceed 8 KB."))}
-        let mut output=String::new();
-        for line in self.template.lines().map(str::trim).filter(|l|!l.is_empty()&&!l.starts_with('#')){
-            let (key,value)=line.split_once(' ').ok_or_else(|| invalid("Use one Tor setting and value per line."))?;
-            if !ALLOWED.iter().any(|k|k.eq_ignore_ascii_case(key)) || value.trim().is_empty() || !value.bytes().all(|b|b.is_ascii_alphanumeric()||b" .,_-".contains(&b)){
-                return Err(invalid(format!("Unsupported Tor setting: {}",key.chars().take(36).collect::<String>())))
+    fn directives(&self) -> io::Result<String> {
+        const ALLOWED: &[&str] = &[
+            "MaxCircuitDirtiness",
+            "NewCircuitPeriod",
+            "CircuitBuildTimeout",
+            "CircuitStreamTimeout",
+            "SocksTimeout",
+            "CircuitsAvailableTimeout",
+            "LearnCircuitBuildTimeout",
+            "ConfluxEnabled",
+            "ConfluxClientUX",
+            "ConnectionPadding",
+            "CircuitPadding",
+            "AvoidDiskWrites",
+            "UseMicrodescriptors",
+            "NumEntryGuards",
+            "NumDirectoryGuards",
+            "NumPrimaryGuards",
+            "KeepalivePeriod",
+            "FetchDirInfoEarly",
+            "FetchDirInfoExtraEarly",
+            "PathsNeededToBuildCircuits",
+            "MaxClientCircuitsPending",
+            "ClientBootstrapConsensusMaxInProgressTries",
+            "DormantOnFirstStartup",
+            "DormantCanceledByStartup",
+            "CircuitPriorityHalflife",
+            "Schedulers",
+            "StrictNodes",
+            "ClientUseIPv6",
+            "ClientPreferIPv6ORPort",
+            "ClientPreferIPv6DirPort",
+        ];
+        if self.template.len() > 8192 {
+            return Err(invalid("Tor settings exceed 8 KB."));
+        }
+        let mut output = String::new();
+        for line in self
+            .template
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        {
+            let (key, value) = line
+                .split_once(' ')
+                .ok_or_else(|| invalid("Use one Tor setting and value per line."))?;
+            if !ALLOWED.iter().any(|k| k.eq_ignore_ascii_case(key))
+                || value.trim().is_empty()
+                || !value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b" .,_-".contains(&b))
+            {
+                return Err(invalid(format!(
+                    "Unsupported Tor setting: {}",
+                    key.chars().take(36).collect::<String>()
+                )));
             }
-            output.push_str(line);output.push('\n')
+            output.push_str(line);
+            output.push('\n')
         }
         Ok(output)
     }
@@ -199,7 +302,12 @@ pub(crate) fn bridge_line(raw: &str) -> io::Result<(&str, &str)> {
     let line = raw.strip_prefix("Bridge ").unwrap_or(raw).trim();
     let mut words = line.split_whitespace();
     let kind = words.next().unwrap_or_default();
-    if kind.parse::<std::net::SocketAddr>().is_ok_and(|a|a.port()!=0) {return Ok(("vanilla",line))}
+    if kind
+        .parse::<std::net::SocketAddr>()
+        .is_ok_and(|a| a.port() != 0)
+    {
+        return Ok(("vanilla", line));
+    }
     if !matches!(kind, "obfs4" | "webtunnel" | "snowflake" | "meek_lite")
         || !words.next().is_some_and(|x| {
             x.parse::<std::net::SocketAddr>()
@@ -242,32 +350,56 @@ pub(crate) fn torrc(
     ] {
         data.push_str(&format!("{name} {}\n", quote(&path)));
     }
-    let countries=cfg.countries()?;
-    if !countries.is_empty(){data.push_str(&format!("ExitNodes {countries}\n"))}
+    let countries = cfg.countries()?;
+    if !countries.is_empty() {
+        data.push_str(&format!("ExitNodes {countries}\n"))
+    }
     data.push_str(&cfg.directives()?);
-    let kind=match transport {
-        Transport::Direct=>return Ok(data),
-        Transport::Auto=>return Err(invalid("Choose a concrete transport.")),
-        Transport::Custom|Transport::Fresh|Transport::Combined=>"",
-        Transport::WebTunnel=>"webtunnel",Transport::Obfs4=>"obfs4",
-        Transport::Snowflake=>"snowflake",Transport::Vanilla | Transport::Dnstt=>"vanilla",Transport::Meek=>"meek_lite"
+    let kind = match transport {
+        Transport::Direct => return Ok(data),
+        Transport::Auto => return Err(invalid("Choose a concrete transport.")),
+        Transport::Custom | Transport::Fresh | Transport::Combined => "",
+        Transport::WebTunnel => "webtunnel",
+        Transport::Obfs4 => "obfs4",
+        Transport::Snowflake => "snowflake",
+        Transport::Vanilla | Transport::Dnstt => "vanilla",
+        Transport::Meek => "meek_lite",
     };
-    let source=if transport==Transport::Custom {cfg.custom_bridge.as_str()} else {bridges};
-    let mut plugins=std::collections::BTreeSet::new();
-    let mut entries=Vec::new();
-    for (k,line) in source.lines().filter_map(|l|bridge_line(l.trim()).ok()){
-        if !kind.is_empty() && k!=kind{continue}
-        if k!="vanilla"{plugins.insert(k);}
-        if !entries.contains(&line){entries.push(line)}
-        if transport!=Transport::Custom && entries.len()>=20{break}
+    let source = if transport == Transport::Custom {
+        cfg.custom_bridge.as_str()
+    } else {
+        bridges
+    };
+    let mut plugins = std::collections::BTreeSet::new();
+    let mut entries = Vec::new();
+    for (k, line) in source.lines().filter_map(|l| bridge_line(l.trim()).ok()) {
+        if !kind.is_empty() && k != kind {
+            continue;
+        }
+        if k != "vanilla" {
+            plugins.insert(k);
+        }
+        if !entries.contains(&line) {
+            entries.push(line)
+        }
+        if transport != Transport::Custom && entries.len() >= 20 {
+            break;
+        }
     }
-    if entries.is_empty(){return Err(invalid(format!("No usable {} bridges.",transport.label())))}
+    if entries.is_empty() {
+        return Err(invalid(format!("No usable {} bridges.", transport.label())));
+    }
     data.push_str("UseBridges 1\n");
-    if !plugins.is_empty(){
-        let names=plugins.into_iter().collect::<Vec<_>>().join(",");
-        data.push_str(&format!("ClientTransportPlugin {names} exec ./tor/pluggable_transports/lyrebird{}\n",std::env::consts::EXE_SUFFIX));
+    if !plugins.is_empty() {
+        let names = plugins.into_iter().collect::<Vec<_>>().join(",");
+        data.push_str(&format!(
+            "ClientTransportPlugin {names} exec ./tor/pluggable_transports/lyrebird{}\n",
+            std::env::consts::EXE_SUFFIX
+        ));
     }
-    for line in entries {data.push_str(&format!("Bridge {line}\n"));}
+    for line in entries {
+        data.push_str(&format!("Bridge {line}\n"));
+    }
 
     Ok(data)
 }
@@ -302,14 +434,18 @@ mod tests {
         assert!(cfg.validate().is_err());
     }
     #[test]
-    fn portable_preferences_preserve_old_profiles(){
-        let mut cfg:Profile=serde_json::from_str(r#"{"transport":"Auto","exit":"DE","port":9090}"#).unwrap();
+    fn portable_preferences_preserve_old_profiles() {
+        let mut cfg: Profile =
+            serde_json::from_str(r#"{"transport":"Auto","exit":"DE","port":9090}"#).unwrap();
         cfg.validate().unwrap();
         assert!(cfg.memory && cfg.economy && cfg.updates);
-        cfg.exit="DE, nl".into();
-        assert_eq!(cfg.countries().unwrap(),"{de},{nl}");
-        assert_eq!(cfg.candidates(Some(Transport::Snowflake))[0],Transport::Snowflake);
-        cfg.template="ControlPort 0.0.0.0:9000".into();
+        cfg.exit = "DE, nl".into();
+        assert_eq!(cfg.countries().unwrap(), "{de},{nl}");
+        assert_eq!(
+            cfg.candidates(Some(Transport::Snowflake))[0],
+            Transport::Snowflake
+        );
+        cfg.template = "ControlPort 0.0.0.0:9000".into();
         assert!(cfg.validate().is_err());
         cfg.template.clear();
         cfg.racers.clear();

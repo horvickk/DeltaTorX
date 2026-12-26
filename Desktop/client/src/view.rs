@@ -1,5 +1,5 @@
 use crate::{Command, Profile, Snapshot, VERSION};
-use deltatorx_core::{Mode, Phase, Transport, Split};
+use deltatorx_core::{Mode, Phase, Split, Transport};
 use eframe::egui::{Color32 as C, *};
 use std::f32::consts::{PI, TAU};
 use std::path::PathBuf;
@@ -136,14 +136,14 @@ pub struct App {
     copied: Option<Instant>,
     preview: bool,
     frame: u32,
-    idle_test:Option<Instant>,
-    page:usize,
-    region:usize,
-    maintenance:crate::maintenance::Maintenance,
-    apps:Vec<String>,
-    query:String,
-    log_query:String,
-    active_port:u16,
+    idle_test: Option<Instant>,
+    page: usize,
+    region: usize,
+    maintenance: crate::maintenance::Maintenance,
+    apps: Vec<String>,
+    query: String,
+    log_query: String,
+    active_port: u16,
 }
 
 impl App {
@@ -154,17 +154,17 @@ impl App {
         tx: Sender<Command>,
         shared: Arc<Mutex<Snapshot>>,
         preview: bool,
-        idle_test:bool,
+        idle_test: bool,
     ) -> Self {
         let mut visuals = Visuals::dark();
         visuals.override_text_color = Some(WHITE);
         visuals.selection.bg_fill = C::from_rgb(83, 68, 156);
         visuals.extreme_bg_color = C::from_rgb(9, 12, 22);
-        visuals.widgets.inactive.weak_bg_fill=CARD;
-        visuals.widgets.inactive.bg_fill=CARD;
-        visuals.widgets.hovered.weak_bg_fill=C::from_rgb(40,36,68);
-        visuals.widgets.hovered.fg_stroke=Stroke::new(1.5,PURPLE);
-        visuals.widgets.inactive.fg_stroke=Stroke::new(1.5,PURPLE);
+        visuals.widgets.inactive.weak_bg_fill = CARD;
+        visuals.widgets.inactive.bg_fill = CARD;
+        visuals.widgets.hovered.weak_bg_fill = C::from_rgb(40, 36, 68);
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.5, PURPLE);
+        visuals.widgets.inactive.fg_stroke = Stroke::new(1.5, PURPLE);
         visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER);
         cc.egui_ctx.set_theme(Theme::Dark);
         cc.egui_ctx.set_visuals(visuals);
@@ -173,16 +173,21 @@ impl App {
             draft: settings.clone(),
             port: settings.port.to_string(),
             settings: false,
-            maintenance:crate::maintenance::Maintenance::new(file.parent().unwrap().to_path_buf()),
-            active_port:settings.port,
-            page:0,region:0,apps:Vec::new(),query:String::new(),log_query:String::new(),
+            maintenance: crate::maintenance::Maintenance::new(file.parent().unwrap().to_path_buf()),
+            active_port: settings.port,
+            page: 0,
+            region: 0,
+            apps: Vec::new(),
+            query: String::new(),
+            log_query: String::new(),
             file,
             tx,
             shared,
             error: String::new(),
             copied: None,
             preview,
-            idle_test:idle_test.then(Instant::now),            frame: 0,
+            idle_test: idle_test.then(Instant::now),
+            frame: 0,
         }
     }
 
@@ -211,7 +216,7 @@ impl App {
         self.port = self.cfg.port.to_string();
         self.error.clear();
         self.settings = true;
-        self.page=0;
+        self.page = 0;
     }
 
     fn home(&mut self, ui: &mut Ui, w: f32, h: f32, s: &Snapshot) {
@@ -347,7 +352,9 @@ impl App {
             MUTED,
         );
         let mut transport = self.cfg.transport.label().to_string();
-        if self.cfg.exit.len()>10{transport+="   ·   Multiple exits";}else if !self.cfg.exit.is_empty() {
+        if self.cfg.exit.len() > 10 {
+            transport += "   ·   Multiple exits";
+        } else if !self.cfg.exit.is_empty() {
             transport += &format!("   ·   {}", self.cfg.exit.to_uppercase());
         }
         if !self.cfg.chain.is_empty() {
@@ -431,7 +438,9 @@ impl App {
             Phase::Online => "Disconnect",
         };
         mid(&p, x, cy + 151., action, 28., WHITE);
-        let subtitle = if pending && s.measuring {"Verifying HTTPS through the route…".into()}else if online {
+        let subtitle = if pending && s.measuring {
+            "Verifying HTTPS through the route…".into()
+        } else if online {
             format!(
                 "{}   ·   {}",
                 s.transport.unwrap_or_default().label(),
@@ -440,13 +449,23 @@ impl App {
         } else if pending {
             s.candidates
                 .iter()
-                .take(3).map(|(t, n)| format!("{} {n}%", t.label()))
+                .take(3)
+                .map(|(t, n)| format!("{} {n}%", t.label()))
                 .collect::<Vec<_>>()
                 .join("   ·   ")
         } else if s.phase == Phase::Stopping {
             "Restoring network settings".into()
         } else if self.cfg.transport == Transport::Auto {
-            if self.cfg.racers.len()>3{format!("{} automatic transports",self.cfg.racers.len())}else{self.cfg.racers.iter().map(|t|t.label()).collect::<Vec<_>>().join("   ·   ")}
+            if self.cfg.racers.len() > 3 {
+                format!("{} automatic transports", self.cfg.racers.len())
+            } else {
+                self.cfg
+                    .racers
+                    .iter()
+                    .map(|t| t.label())
+                    .collect::<Vec<_>>()
+                    .join("   ·   ")
+            }
         } else {
             format!("Via {}", self.cfg.transport.label())
         };
@@ -462,7 +481,7 @@ impl App {
             self.error.clear();
             if idle {
                 if self.save(self.cfg.clone()) {
-                    self.active_port=self.cfg.port;
+                    self.active_port = self.cfg.port;
                     let _ = self.tx.send(Command::Start(self.cfg.clone()));
                 }
             } else if pending || online {
@@ -512,14 +531,28 @@ impl App {
         } else {
             "—".into()
         };
-        let local = format!("127.0.0.1:{}", if online{self.active_port}else{self.cfg.port});
-        if online{
-            if let Some(ip)=s.ip{
-                let country=s.country.as_deref().unwrap_or("Exit");
-                mid(&p,x,cy+207.,&format!("{country}   {ip}"),12.,MUTED);
+        let local = format!(
+            "127.0.0.1:{}",
+            if online {
+                self.active_port
+            } else {
+                self.cfg.port
             }
-            for (i,speed) in [s.down_speed,s.up_speed].into_iter().enumerate(){
-                label(&p,50.+cell*i as f32,base+85.,&format!("{}/s",bytes(speed)),12.,MUTED);
+        );
+        if online {
+            if let Some(ip) = s.ip {
+                let country = s.country.as_deref().unwrap_or("Exit");
+                mid(&p, x, cy + 207., &format!("{country}   {ip}"), 12., MUTED);
+            }
+            for (i, speed) in [s.down_speed, s.up_speed].into_iter().enumerate() {
+                label(
+                    &p,
+                    50. + cell * i as f32,
+                    base + 85.,
+                    &format!("{}/s", bytes(speed)),
+                    12.,
+                    MUTED,
+                );
             }
         }
         for (i, (name, value)) in [
@@ -579,21 +612,36 @@ impl App {
         }
     }
 
-    fn preferences(&mut self,ui:&mut Ui,w:f32,h:f32,s:&Snapshot){
-        let p=ui.painter().clone();
-        let online=s.phase==Phase::Online;
-        let idle=matches!(s.phase,Phase::Idle|Phase::Error);
-        let port=online.then_some(self.active_port);
-        let root=self.file.parent().unwrap().to_path_buf();
-        let tabs=["General","Bridges","Routes","Apps","Tor config","Activity","Updates"];
-        let tw=(w-60.-6.*8.)/7.;
-        for(i,t) in tabs.iter().enumerate(){
-            if button(ui,rect(30.+(tw+8.)*i as f32,91.,tw,36.),t,t,true,i==self.page){
-                self.page=i;
+    fn preferences(&mut self, ui: &mut Ui, w: f32, h: f32, s: &Snapshot) {
+        let p = ui.painter().clone();
+        let online = s.phase == Phase::Online;
+        let idle = matches!(s.phase, Phase::Idle | Phase::Error);
+        let port = online.then_some(self.active_port);
+        let root = self.file.parent().unwrap().to_path_buf();
+        let tabs = [
+            "General",
+            "Bridges",
+            "Routes",
+            "Apps",
+            "Tor config",
+            "Activity",
+            "Updates",
+        ];
+        let tw = (w - 60. - 6. * 8.) / 7.;
+        for (i, t) in tabs.iter().enumerate() {
+            if button(
+                ui,
+                rect(30. + (tw + 8.) * i as f32, 91., tw, 36.),
+                t,
+                t,
+                true,
+                i == self.page,
+            ) {
+                self.page = i;
                 self.error.clear();
             }
         }
-        let area=rect(30.,148.,w-60.,h-273.);
+        let area = rect(30., 148., w - 60., h - 273.);
         ui.scope_builder(UiBuilder::new().max_rect(area),|ui|{
             ui.set_clip_rect(area);
             ui.spacing_mut().item_spacing=vec2(10.,10.);
@@ -768,75 +816,163 @@ impl App {
                 }
             });
         });
-        if !self.error.is_empty(){label(&p,30.,h-109.,&self.error.chars().take(94).collect::<String>(),14.,RED);}
-        line(&p,pos2(30.,h-89.),pos2(w-32.,h-89.),1.,BORDER);
-        if button(ui,rect(30.,h-67.,144.,40.),"defaults","Reset defaults",true,false){
-            self.draft=Profile::default();
-            self.draft.mode=self.cfg.mode;
-            self.port=self.draft.port.to_string();
+        if !self.error.is_empty() {
+            label(
+                &p,
+                30.,
+                h - 109.,
+                &self.error.chars().take(94).collect::<String>(),
+                14.,
+                RED,
+            );
+        }
+        line(&p, pos2(30., h - 89.), pos2(w - 32., h - 89.), 1., BORDER);
+        if button(
+            ui,
+            rect(30., h - 67., 144., 40.),
+            "defaults",
+            "Reset defaults",
+            true,
+            false,
+        ) {
+            self.draft = Profile::default();
+            self.draft.mode = self.cfg.mode;
+            self.port = self.draft.port.to_string();
             self.error.clear();
         }
-        if button(ui,rect(w-288.,h-67.,110.,40.),"cancel","Cancel",true,false)||ui.input(|i|i.key_pressed(Key::Escape)){
-            self.settings=false;self.error.clear();
+        if button(
+            ui,
+            rect(w - 288., h - 67., 110., 40.),
+            "cancel",
+            "Cancel",
+            true,
+            false,
+        ) || ui.input(|i| i.key_pressed(Key::Escape))
+        {
+            self.settings = false;
+            self.error.clear();
         }
-        if button(ui,rect(w-165.,h-67.,133.,40.),"apply","Save settings",true,true){
-            self.draft.port=self.port.trim().parse().unwrap_or_default();
-            self.draft.exit=self.draft.exit.trim().to_ascii_uppercase();
-            self.draft.chain=self.draft.chain.trim().to_owned();
-            self.draft.custom_bridge=self.draft.custom_bridge.trim().to_owned();
-            let switch=online&&self.cfg.exit!=self.draft.exit;
-            if self.save(self.draft.clone()){
-                if switch {let _=self.tx.send(Command::Exit(self.cfg.exit.clone()));}
-                self.settings=false;
+        if button(
+            ui,
+            rect(w - 165., h - 67., 133., 40.),
+            "apply",
+            "Save settings",
+            true,
+            true,
+        ) {
+            self.draft.port = self.port.trim().parse().unwrap_or_default();
+            self.draft.exit = self.draft.exit.trim().to_ascii_uppercase();
+            self.draft.chain = self.draft.chain.trim().to_owned();
+            self.draft.custom_bridge = self.draft.custom_bridge.trim().to_owned();
+            let switch = online && self.cfg.exit != self.draft.exit;
+            if self.save(self.draft.clone()) {
+                if switch {
+                    let _ = self.tx.send(Command::Exit(self.cfg.exit.clone()));
+                }
+                self.settings = false;
             }
         }
     }
 }
 
-fn section(ui:&mut Ui,text:&str){ui.label(RichText::new(text).size(22.).color(WHITE));ui.add_space(2.);}
-fn caption(ui:&mut Ui,text:&str){ui.label(RichText::new(text).size(12.).color(PURPLE));}
-fn help(ui:&mut Ui,text:&str){ui.label(RichText::new(text).size(14.).color(MUTED));}
-fn edit_line(ui:&mut Ui,s:&mut String,hint:&str){
-    ui.add(TextEdit::singleline(s).desired_width(f32::INFINITY).margin(Margin::symmetric(10,8)).hint_text(hint));
+fn section(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(22.).color(WHITE));
+    ui.add_space(2.);
 }
-fn multiline(ui:&mut Ui,s:&mut String,hint:&str,rows:usize){
-    ui.add(TextEdit::multiline(s).desired_width(f32::INFINITY).desired_rows(rows).font(TextStyle::Monospace).margin(Margin::symmetric(12,9)).hint_text(hint));
+fn caption(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(12.).color(PURPLE));
 }
-fn add_rule(items:&mut String,rule:&str){
-    if !items.lines().any(|r|r==rule){
-        if !items.is_empty()&&!items.ends_with('\n'){items.push('\n')}
+fn help(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(14.).color(MUTED));
+}
+fn edit_line(ui: &mut Ui, s: &mut String, hint: &str) {
+    ui.add(
+        TextEdit::singleline(s)
+            .desired_width(f32::INFINITY)
+            .margin(Margin::symmetric(10, 8))
+            .hint_text(hint),
+    );
+}
+fn multiline(ui: &mut Ui, s: &mut String, hint: &str, rows: usize) {
+    ui.add(
+        TextEdit::multiline(s)
+            .desired_width(f32::INFINITY)
+            .desired_rows(rows)
+            .font(TextStyle::Monospace)
+            .margin(Margin::symmetric(12, 9))
+            .hint_text(hint),
+    );
+}
+fn add_rule(items: &mut String, rule: &str) {
+    if !items.lines().any(|r| r == rule) {
+        if !items.is_empty() && !items.ends_with('\n') {
+            items.push('\n')
+        }
         items.push_str(rule);
     }
 }
-fn toggle_app(items:&mut String,name:&str,on:bool){
-    let mut list=items.lines().map(str::trim).filter(|s|!s.is_empty()&&!s.eq_ignore_ascii_case(name)).collect::<Vec<_>>();
-    if on{list.push(name);}
-    *items=list.join("\n");
+fn toggle_app(items: &mut String, name: &str, on: bool) {
+    let mut list = items
+        .lines()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(name))
+        .collect::<Vec<_>>();
+    if on {
+        list.push(name);
+    }
+    *items = list.join("\n");
 }
 #[cfg(windows)]
-fn show_folder(path:&std::path::Path){
-    if let Some(root)=std::env::var_os("SystemRoot"){let _=std::process::Command::new(PathBuf::from(root).join("explorer.exe")).arg(path).spawn();}
+fn show_folder(path: &std::path::Path) {
+    if let Some(root) = std::env::var_os("SystemRoot") {
+        let _ = std::process::Command::new(PathBuf::from(root).join("explorer.exe"))
+            .arg(path)
+            .spawn();
+    }
 }
 #[cfg(not(windows))]
-fn show_folder(_:&std::path::Path){}
+fn show_folder(_: &std::path::Path) {}
 #[cfg(not(windows))]
-fn running_apps()->Vec<String>{Vec::new()}
+fn running_apps() -> Vec<String> {
+    Vec::new()
+}
 #[cfg(windows)]
-fn running_apps()->Vec<String>{
+fn running_apps() -> Vec<String> {
     use std::os::windows::process::CommandExt;
-    let Some(root)=std::env::var_os("SystemRoot") else{return vec![]};
-    let Ok(data)=std::process::Command::new(PathBuf::from(root).join("System32/tasklist.exe")).creation_flags(0x08000000).args(["/fo","csv","/nh"]).output() else{return vec![]};
-    String::from_utf8_lossy(&data.stdout).lines().filter_map(|s|s.strip_prefix('"')?.split('"').next()).filter(|s|s.to_lowercase().ends_with(".exe")).map(str::to_owned).collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+    let Some(root) = std::env::var_os("SystemRoot") else {
+        return vec![];
+    };
+    let Ok(data) = std::process::Command::new(PathBuf::from(root).join("System32/tasklist.exe"))
+        .creation_flags(0x08000000)
+        .args(["/fo", "csv", "/nh"])
+        .output()
+    else {
+        return vec![];
+    };
+    String::from_utf8_lossy(&data.stdout)
+        .lines()
+        .filter_map(|s| s.strip_prefix('"')?.split('"').next())
+        .filter(|s| s.to_lowercase().ends_with(".exe"))
+        .map(str::to_owned)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         let s = self.shared.lock().unwrap().clone();
-        if !self.preview{
-            self.maintenance.poll(ctx,&self.cfg,s.phase==Phase::Online,matches!(s.phase,Phase::Idle|Phase::Error),self.active_port);
+        if !self.preview {
+            self.maintenance.poll(
+                ctx,
+                &self.cfg,
+                s.phase == Phase::Online,
+                matches!(s.phase, Phase::Idle | Phase::Error),
+                self.active_port,
+            );
         }
         let (status, color) = match s.phase {
-            Phase::Online if !s.message.is_empty()=>("CHECK FAILED",RED),
+            Phase::Online if !s.message.is_empty() => ("CHECK FAILED", RED),
             Phase::Connecting => ("CONNECTING", GOLD),
             Phase::Online => ("CONNECTED", MINT),
             Phase::Error => ("FAILED", RED),
@@ -856,11 +992,21 @@ impl eframe::App for App {
                 p.circle_filled(pos2(w - 256., 36.), 4., color);
                 label(&p, w - 243., 36., status, 12., color);
                 if self.settings {
-                    self.preferences(ui,w,h,&s);
+                    self.preferences(ui, w, h, &s);
                 } else {
-                    if let Some(v)=&self.maintenance.update {
-                        let title=format!("Update {}",v.tag);
-                        if button(ui,rect(w-422.,18.,132.,36.),"update",&title,true,true){self.edit();self.page=6;}
+                    if let Some(v) = &self.maintenance.update {
+                        let title = format!("Update {}", v.tag);
+                        if button(
+                            ui,
+                            rect(w - 422., 18., 132., 36.),
+                            "update",
+                            &title,
+                            true,
+                            true,
+                        ) {
+                            self.edit();
+                            self.page = 6;
+                        }
                     }
                     if button(
                         ui,
@@ -875,10 +1021,10 @@ impl eframe::App for App {
                     self.home(ui, w, h, &s);
                 }
             });
-        if let Some(start)=self.idle_test{
-            if start.elapsed()>=Duration::from_secs(8){
+        if let Some(start) = self.idle_test {
+            if start.elapsed() >= Duration::from_secs(8) {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
-            }else{
+            } else {
                 ctx.request_repaint_after(Duration::from_secs(8).saturating_sub(start.elapsed()));
             }
         }
@@ -915,7 +1061,7 @@ impl eframe::App for App {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 } else {
                     self.edit();
-                    self.page=0;
+                    self.page = 0;
                     self.frame = 6;
                 }
             }
@@ -923,14 +1069,20 @@ impl eframe::App for App {
         } else {
             // The window sleeps between events when offline.
             let delay = match s.phase {
-                Phase::Connecting => Some(if self.cfg.economy{220}else{100}),
+                Phase::Connecting => Some(if self.cfg.economy { 220 } else { 100 }),
                 Phase::Stopping => Some(180),
-                Phase::Online => Some(if s.measuring { 200 } else if self.cfg.economy{3000}else{1000}),
+                Phase::Online => Some(if s.measuring {
+                    200
+                } else if self.cfg.economy {
+                    3000
+                } else {
+                    1000
+                }),
                 _ => None,
             };
             if let Some(ms) = delay {
-                let minimized=ctx.input(|i|i.viewport().minimized==Some(true));
-                ctx.request_repaint_after(Duration::from_millis(if minimized{5000}else{ms}));
+                let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
+                ctx.request_repaint_after(Duration::from_millis(if minimized { 5000 } else { ms }));
             }
             if ctx.input(|i| {
                 i.pointer.any_released() || i.key_released(Key::Enter) || i.key_released(Key::Space)

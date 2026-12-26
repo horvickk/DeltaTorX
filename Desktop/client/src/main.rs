@@ -1,8 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-mod icon;
-mod maintenance;
 #[cfg(windows)]
 mod elevation;
+mod icon;
+mod maintenance;
 mod platform;
 mod view;
 
@@ -46,17 +46,27 @@ fn main() {
 fn launch() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
     #[cfg(windows)]
-    if args.get(1).is_some_and(|x|x=="--check-elevation") {
+    if args.get(1).is_some_and(|x| x == "--check-elevation") {
         return Ok(elevation::verify()?);
     }
     #[cfg(windows)]
-    if args.get(1).is_some_and(|x|x=="--tunnel-worker" || x=="--test-tunnel-worker") {
-        if args.len()!=4{return Err("Invalid tunnel arguments.".into())}
-        return Ok(elevation::serve(&engines()?,args[2].parse()?,args[3].parse()?,args[1]=="--test-tunnel-worker")?);
+    if args
+        .get(1)
+        .is_some_and(|x| x == "--tunnel-worker" || x == "--test-tunnel-worker")
+    {
+        if args.len() != 4 {
+            return Err("Invalid tunnel arguments.".into());
+        }
+        return Ok(elevation::serve(
+            &engines()?,
+            args[2].parse()?,
+            args[3].parse()?,
+            args[1] == "--test-tunnel-worker",
+        )?);
     }
     let test = args.iter().any(|a| a == "--self-test");
     let preview = args.iter().any(|a| a == "--preview");
-    let idle_test=args.iter().any(|a|a=="--idle-check");
+    let idle_test = args.iter().any(|a| a == "--idle-check");
     let root = if test || preview || idle_test {
         std::env::temp_dir().join(format!("DeltaTorX check {}", std::process::id()))
     } else {
@@ -85,7 +95,10 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
-    if idle_test {settings.updates=false;settings.bridge_updates=false;}
+    if idle_test {
+        settings.updates = false;
+        settings.bridge_updates = false;
+    }
     let (tx, rx) = mpsc::channel::<Command>();
     let status = Arc::new(Mutex::new(Snapshot::default()));
     let shared = status.clone();
@@ -104,13 +117,14 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     };
     if settings.economy {
-        native.wgpu_options.desired_maximum_frame_latency=Some(1);
-        if let eframe::egui_wgpu::WgpuSetup::CreateNew(device)=&mut native.wgpu_options.wgpu_setup{
-            device.power_preference=eframe::wgpu::PowerPreference::LowPower;
-            let make=device.device_descriptor.clone();
-            device.device_descriptor=Arc::new(move|adapter|{
-                let mut descriptor=make(adapter);
-                descriptor.memory_hints=eframe::wgpu::MemoryHints::MemoryUsage;
+        native.wgpu_options.desired_maximum_frame_latency = Some(1);
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(device) = &mut native.wgpu_options.wgpu_setup
+        {
+            device.power_preference = eframe::wgpu::PowerPreference::LowPower;
+            let make = device.device_descriptor.clone();
+            device.device_descriptor = Arc::new(move |adapter| {
+                let mut descriptor = make(adapter);
+                descriptor.memory_hints = eframe::wgpu::MemoryHints::MemoryUsage;
                 descriptor
             });
         }
