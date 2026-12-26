@@ -26,6 +26,7 @@ pub trait Host: Send + 'static {
 pub enum Command {
     Start(Profile),
     Ping,
+    Inspect,
     Exit(String),
     Stop,
 }
@@ -35,6 +36,7 @@ pub enum Phase {
     Idle,
     Connecting,
     Online,
+    Blocked,
     Stopping,
     Error,
 }
@@ -55,6 +57,10 @@ pub struct Snapshot {
     pub ip: Option<std::net::IpAddr>,
     pub country: Option<String>,
     pub log: Arc<Vec<String>>,
+    pub circuits: Arc<Vec<crate::Circuit>>,
+    pub hop: String,
+    pub locked: bool,
+    pub gate_pending: bool,
 }
 
 type Status = Arc<Mutex<Snapshot>>;
@@ -286,6 +292,17 @@ enum Router {
     Elevated(TcpStream),
 }
 
+impl Drop for Router {
+ fn drop(&mut self){
+    if let Self::Elevated(pipe)=self {
+        use std::io::Write;
+        let _=pipe.set_nonblocking(false);
+        let _=pipe.set_write_timeout(Some(SECOND));
+        let _=pipe.write_all(&[1]);
+    }
+ }
+}
+
 impl Router {
     fn stopped(&mut self) -> io::Result<bool> {
         match self {
@@ -294,6 +311,20 @@ impl Router {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
                 _ => Ok(true),
             },
+        }
+    }
+
+    // A worker can report a failed router and keep its dynamic WFP filters
+    // alive while waiting for the user's explicit disconnect.
+    fn protected(&mut self)->bool {
+        use io::Read;
+        let Self::Elevated(stream)=self else{return false};
+        loop {
+          match stream.read(&mut [0;1]){
+            Ok(1)=>continue,
+            Err(e) if e.kind()==io::ErrorKind::WouldBlock=>return true,
+            _=>return false,
+          }
         }
     }
 
@@ -372,6 +403,33 @@ fn note(state: &Status, cfg: &Profile, msg: impl Into<String>) {
     ));
 }
 
+// Lifetime is one user-initiated connection, including any Tor retry.
+// A retry never calls elevate(), even if the worker has failed.
+struct Tunnel {
+    router:Router,
+    port:u16,
+    reserved:Option<TcpListener>,
+}
+fn prepare(host:&impl Host,engines:&Path,root:&Path,cfg:&Profile,state:&Status)->io::Result<Option<Tunnel>>{
+    cfg.validate()?;
+    host.check_mode(cfg.mode)?;
+    if cfg.mode!=Mode::Tunnel{return Ok(None)}
+    let public=claim(cfg.port)?;
+    let reserved=claim(0)?;
+    let port=reserved.local_addr()?.port();
+    drop(public);
+    note(state,cfg,"Starting Windows tunnel");
+    let mut router=Router::start(host,engines,root,cfg,port)?;
+    if cfg.kill_switch && !router.protected(){return Err(invalid("Kill Switch was not armed."))}
+    if cfg.kill_switch{note(state,cfg,"Kill Switch active")}
+    Ok(Some(Tunnel{router,port,reserved:Some(reserved)}))
+}
+
+fn claim(port:u16)->io::Result<TcpListener>{
+    TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port))
+            .map_err(|_| invalid(format!("Port {port} is busy. Change it in Settings.")))
+}
+
 fn session(
     host: &impl Host,
     engines: &Path,
@@ -379,35 +437,14 @@ fn session(
     cfg: &Profile,
     commands: &Receiver<Command>,
     state: &Status,
+    mut tunnel:Option<&mut Tunnel>,
 ) -> io::Result<()> {
-    cfg.validate()?;
-    host.check_mode(cfg.mode)?;
-    let mut reservation = Some(
-        TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, cfg.port))
-            .map_err(|_| invalid(format!("Port {} is busy. Change it in Settings.", cfg.port)))?,
-    );
-    let mut tunnel = None;
-    // Installing the default routes under an already-open guard connection
-    // can strand its TCP stream on the old interface. Create TUN first and
-    // give the winning Tor process the reserved loopback port afterwards.
-    let pending_port = if cfg.mode == Mode::Tunnel {
-        let listener = TcpListener::bind("127.0.0.1:0")?;
-        drop(reservation.take());
-        note(state, cfg, "Starting Windows tunnel");
-        tunnel = Some(Router::start(
-            host,
-            engines,
-            root,
-            cfg,
-            listener.local_addr()?.port(),
-        )?);
-        if stopped(commands, Duration::ZERO) {
-            return Ok(());
-        }
-        Some(listener)
-    } else {
-        None
-    };
+    if stopped(commands, Duration::ZERO) { return Ok(()) }
+    let reservation=if tunnel.is_none(){Some(claim(cfg.port)?)}else{None};
+    let pending_port=if let Some(t)=tunnel.as_deref_mut(){
+        if t.router.stopped()? {return Err(invalid("Tunnel helper unavailable. Disconnect and reconnect."))}
+        Some(match t.reserved.take(){Some(l)=>l,None=>claim(t.port)?})
+    }else if !cfg.gate.is_empty(){Some(claim(0)?)}else{None};
     let preferred = fs::read(root.join("winner.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok());
@@ -418,7 +455,7 @@ fn session(
     let mut next = Instant::now();
     let mut winner = loop {
         if let Some(t) = &mut tunnel {
-            if t.stopped()? {
+            if t.router.stopped()? {
                 return Err(io::Error::other("Windows tunnel closed during startup."));
             }
         }
@@ -480,19 +517,45 @@ fn session(
     };
     drop(attempts);
     let ctl = winner.control.as_mut().unwrap();
-    if let Some(listener) = pending_port {
-        let port = listener.local_addr()?.port();
+    let mut gate=None;
+    let backend=if let Some(listener)=pending_port{
+        let port=listener.local_addr()?.port();
         drop(listener);
-        ctl.query(&format!("SETCONF SocksPort=127.0.0.1:{port}"))?;
-        if ctl.socks()? != port {
-            return Err(io::Error::other("Tor did not accept the tunnel port."));
+        if !cfg.gate.is_empty(){
+            let (hostname,remote)=crate::gate::endpoint(&cfg.gate)?;
+            let tor_port=ctl.socks()?;
+            state.lock().unwrap().gate_pending=true;
+            note(state,cfg,"Negotiating VPN Gate SSTP through Tor");
+            let mut child=launch(host,&engine(engines,"gate"),root,&[hostname,&remote.to_string(),&tor_port.to_string(),&port.to_string()])?;
+            let deadline=Instant::now()+45*SECOND;
+            loop{
+                if stopped(commands,Duration::from_millis(160)){return Ok(())}
+                if child.child.try_wait()?.is_some()||Instant::now()>deadline{
+                    return Err(io::Error::other("VPN Gate SSTP failed. Choose another server in Settings."));
+                }
+                if let Some(t)=tunnel.as_deref_mut(){
+                    if t.router.stopped()?{return Err(invalid("Windows tunnel stopped."))}
+                }
+                if TcpStream::connect_timeout(&([127,0,0,1],port).into(),Duration::from_millis(100)).is_ok(){break}
+            }
+            state.lock().unwrap().gate_pending=false;
+            note(state,cfg,"VPN Gate SSTP ready");
+            gate=Some(child);
+        }else{
+            ctl.query(&format!("SETCONF SocksPort=127.0.0.1:{port}"))?;
+            if ctl.socks()? != port {
+                return Err(io::Error::other("Tor did not accept the tunnel port."));
+            }
         }
-    }
+        port
+    }else{ctl.socks()?};
     drop(reservation);
-    let mut router = match tunnel {
-        Some(t) => t,
-        None => Router::start(host, engines, root, cfg, ctl.socks()?)?,
+    let mut local;
+    let router = match tunnel {
+        Some(t) => &mut t.router,
+        None => {local=Router::start(host, engines, root, cfg, backend)?;&mut local}
     };
+    let mut inspector=crate::circuit::Inspector::default();
     if stopped(commands, Duration::ZERO) {
         return Ok(());
     }
@@ -536,6 +599,7 @@ fn session(
                         s.phase = Phase::Online;
                         s.started = Some(Instant::now());
                         s.transport = Some(winner.kind);
+                        s.hop=if !cfg.gate.is_empty(){format!("SSTP  {}",cfg.gate)}else{cfg.chain.clone()};
                     }
                     let country = p.ip.and_then(|ip| {
                         let key = format!("ip-to-country/{ip}");
@@ -577,6 +641,9 @@ fn session(
                 Some(g) => g.child.try_wait()?.is_some(),
                 None => false,
             };
+            if let Some(p)=&mut gate{
+                if p.child.try_wait()?.is_some(){return Err(io::Error::other("VPN Gate SSTP session closed."))}
+            }
             if resolver_stopped || router.stopped()? || winner.process.child.try_wait()?.is_some() {
                 return Err(io::Error::other("The connection stopped unexpectedly."));
             }
@@ -600,6 +667,10 @@ fn session(
         match commands.recv_timeout(wait) {
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => break,
             Ok(Command::Ping) if !measuring => request = true,
+            Ok(Command::Inspect) if ready=>{
+                let list=inspector.read(ctl,winner.kind);
+                state.lock().unwrap().circuits=Arc::new(list);
+            }
             Ok(Command::Exit(codes)) if ready => {
                 let mut next = cfg.clone();
                 next.exit = codes;
@@ -618,7 +689,7 @@ fn session(
     }
     state.lock().unwrap().phase = Phase::Stopping;
     drop(proxy);
-    drop(router);
+    drop(gate);
     let _ = ctl.query("SIGNAL SHUTDOWN");
     Ok(())
 }
@@ -632,22 +703,30 @@ pub fn run(
 ) {
     while let Ok(command) = commands.recv() {
         if let Command::Start(mut cfg) = command {
+            *state.lock().unwrap()=Snapshot{phase:Phase::Connecting,..Default::default()};
+            let mut tunnel=match prepare(&host,&engines,&root,&cfg,&state){
+                Ok(t)=>t,
+                Err(e)=>{
+                    note(&state,&cfg,e.to_string());
+                    let mut s=state.lock().unwrap();
+                    s.phase=Phase::Error;s.message=e.to_string();
+                    continue;
+                }
+            };
             let mut retried = false;
             loop {
-                let log = if retried {
-                    state.lock().unwrap().log.clone()
-                } else {
-                    Arc::default()
-                };
+                let log=state.lock().unwrap().log.clone();
                 *state.lock().unwrap() = Snapshot {
                     phase: Phase::Connecting,
                     log,
+                    locked:cfg.kill_switch && tunnel.is_some(),
                     ..Default::default()
                 };
-                let result = session(&host, &engines, &root, &cfg, &commands, &state);
+                let result = session(&host, &engines, &root, &cfg, &commands, &state,tunnel.as_mut());
                 if let Err(ref e) = result {
                     note(&state, &cfg, e.to_string());
                     if cfg.recovery
+                        && tunnel.as_mut().is_none_or(|t|!t.router.stopped().unwrap_or(true))
                         && !retried
                         && !matches!(
                             e.kind(),
@@ -665,12 +744,39 @@ pub fn run(
                         if !stopped(&commands, 2 * SECOND) {
                             continue;
                         }
+                        drop(tunnel);
                         *state.lock().unwrap() = Snapshot::default();
                         break;
                     }
                 } else {
                     note(&state, &cfg, "Disconnected")
                 }
+                if let Err(ref err)=result{
+                    if cfg.kill_switch{
+                        if let Some(t)=tunnel.as_mut(){
+                            // Keep the worker (and thus the filters) alive until Stop.
+                            // If sing-box is still up, quiesce it for the blocked state.
+                            let protected=t.router.protected();
+                            if protected{
+                                if let Router::Elevated(pipe)=&mut t.router{
+                                    use std::io::Write;
+                                    let _=pipe.write_all(&[2]);
+                                }
+                                let log=state.lock().unwrap().log.clone();
+                                *state.lock().unwrap()=Snapshot{phase:Phase::Blocked,locked:true,log,message:format!("{}  Disconnect to release Kill Switch.",err),..Default::default()};
+                                while t.router.protected(){
+                                    if stopped(&commands,SECOND){break}
+                                }
+                            }
+                            if protected && t.router.protected(){
+                                drop(tunnel);
+                                *state.lock().unwrap()=Snapshot::default();
+                                break
+                            }
+                        }
+                    }
+                }
+                drop(tunnel);
                 let mut s = state.lock().unwrap();
                 let (phase, message) = match result {
                     Ok(()) => (Phase::Idle, String::new()),

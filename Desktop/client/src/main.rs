@@ -1,6 +1,10 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 #[cfg(windows)]
 mod elevation;
+#[cfg(windows)]
+mod firewall;
+#[cfg(windows)]
+mod desktop;
 mod icon;
 mod maintenance;
 mod platform;
@@ -87,14 +91,21 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
         .read(true)
         .write(true)
         .open(root.join("instance.lock"))?;
-    fs2::FileExt::try_lock_exclusive(&lock)
-        .map_err(|_| io::Error::other("DeltaTorX is already running."))?;
+    if let Err(e)=fs2::FileExt::try_lock_exclusive(&lock){
+        if e.kind()==io::ErrorKind::WouldBlock||e.raw_os_error()==Some(33){
+            #[cfg(windows)] desktop::show_existing();
+            return Ok(())
+        }
+        return Err(e.into())
+    }
     platform::restore(&root)?;
     let path = root.join("settings.json");
     let mut settings: Profile = fs::read(&path)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    #[cfg(windows)]
+    if !idle_test && !preview { settings.startup=desktop::startup() }
     if idle_test {
         settings.updates = false;
         settings.bridge_updates = false;

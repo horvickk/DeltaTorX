@@ -144,6 +144,8 @@ pub struct App {
     query: String,
     log_query: String,
     active_port: u16,
+    #[cfg(windows)]
+    tray:Option<crate::desktop::Tray>,
 }
 
 impl App {
@@ -169,6 +171,8 @@ impl App {
         cc.egui_ctx.set_theme(Theme::Dark);
         cc.egui_ctx.set_visuals(visuals);
         Self {
+            #[cfg(windows)]
+            tray:if preview||idle_test{None}else{crate::desktop::Tray::new(cc,settings.tray)},
             cfg: settings.clone(),
             draft: settings.clone(),
             port: settings.port.to_string(),
@@ -196,7 +200,14 @@ impl App {
         let store = || -> std::io::Result<()> {
             cfg.validate()?;
             std::fs::write(&tmp, serde_json::to_vec_pretty(&cfg)?)?;
-            std::fs::rename(tmp, &self.file)
+            #[cfg(windows)]
+            if cfg.startup!=self.cfg.startup{crate::desktop::set_startup(cfg.startup)?}
+            if let Err(e)=std::fs::rename(tmp, &self.file){
+                #[cfg(windows)]
+                if cfg.startup!=self.cfg.startup{let _=crate::desktop::set_startup(self.cfg.startup);}
+                return Err(e)
+            }
+            Ok(())
         };
         match store() {
             Ok(()) => {
@@ -227,7 +238,7 @@ impl App {
         let accent = match s.phase {
             Phase::Online => MINT,
             Phase::Connecting | Phase::Stopping => GOLD,
-            Phase::Error => RED,
+            Phase::Error | Phase::Blocked => RED,
             Phase::Idle => PURPLE,
         };
         let start = 0.514 * w;
@@ -248,7 +259,7 @@ impl App {
             (
                 Mode::Tunnel,
                 "Full tunnel",
-                "TCP and DNS · Windows requests access",
+                if s.locked{"Kill Switch active"}else if self.cfg.kill_switch{"Kill Switch on next connection"}else{"TCP and DNS · Windows requests access"},
             ),
             (
                 Mode::Socks,
@@ -357,7 +368,7 @@ impl App {
         } else if !self.cfg.exit.is_empty() {
             transport += &format!("   ·   {}", self.cfg.exit.to_uppercase());
         }
-        if !self.cfg.chain.is_empty() {
+        if !self.cfg.gate.is_empty(){transport+="   ·   SSTP";}else if !self.cfg.chain.is_empty() {
             transport += "   ·   +1 hop";
         }
         label(&p, r.left() + 18., r.top() + 49., &transport, 17., WHITE);
@@ -433,12 +444,17 @@ impl App {
         let action = match s.phase {
             Phase::Idle => "Connect",
             Phase::Error => "Retry",
+            Phase::Blocked => "Disconnect",
             Phase::Connecting => "Cancel",
             Phase::Stopping => "Disconnecting",
             Phase::Online => "Disconnect",
         };
         mid(&p, x, cy + 151., action, 28., WHITE);
-        let subtitle = if pending && s.measuring {
+        let subtitle = if s.phase==Phase::Blocked{
+            "Kill Switch is blocking traffic".into()
+        }else if s.gate_pending{
+            "Connecting to VPN Gate…".into()
+        }else if pending && s.measuring {
             "Verifying HTTPS through the route…".into()
         } else if online {
             format!(
@@ -482,9 +498,11 @@ impl App {
             if idle {
                 if self.save(self.cfg.clone()) {
                     self.active_port = self.cfg.port;
+                    self.shared.lock().unwrap().phase=Phase::Connecting;
                     let _ = self.tx.send(Command::Start(self.cfg.clone()));
+                    ui.ctx().request_repaint();
                 }
-            } else if pending || online {
+            } else if pending || online || s.phase==Phase::Blocked {
                 let _ = self.tx.send(Command::Stop);
             }
         }
@@ -677,6 +695,10 @@ impl App {
                             help(right,"Start one transport first. Allow at most two at a time and reduce background polling.");
                             right.checkbox(&mut self.draft.memory,"Remember working bridges");
                             right.checkbox(&mut self.draft.recovery,"Retry after connection failure");
+                            right.checkbox(&mut self.draft.tray,"Minimize to system tray");
+                            right.checkbox(&mut self.draft.startup,"Launch at Windows sign-in");
+                            right.checkbox(&mut self.draft.kill_switch,"Kill Switch  ·  Full tunnel only");
+                            help(right,"Block direct traffic during a session and recovery. Disconnect or quit to restore access.");
                             right.add_space(5.);
                             caption(right,"PROXY CHAIN   /   OPTIONAL");
                             edit_line(right,&mut self.draft.chain,"SOCKS5 host:port");
@@ -976,9 +998,17 @@ impl eframe::App for App {
             Phase::Connecting => ("CONNECTING", GOLD),
             Phase::Online => ("CONNECTED", MINT),
             Phase::Error => ("FAILED", RED),
+            Phase::Blocked => ("BLOCKED", RED),
             Phase::Stopping => ("STOPPING", GOLD),
             Phase::Idle => ("OFFLINE", MUTED),
         };
+        #[cfg(windows)]
+        if let Some(tray)=&mut self.tray{
+            if tray.tick(self.cfg.tray,status){
+               let _=self.tx.send(Command::Stop);
+               ctx.request_repaint_after(Duration::from_millis(300));
+            }
+        }
         CentralPanel::default()
             .frame(Frame::NONE.fill(BG))
             .show(ctx, |ui| {
@@ -1071,6 +1101,7 @@ impl eframe::App for App {
             let delay = match s.phase {
                 Phase::Connecting => Some(if self.cfg.economy { 220 } else { 100 }),
                 Phase::Stopping => Some(180),
+                Phase::Blocked => Some(1000),
                 Phase::Online => Some(if s.measuring {
                     200
                 } else if self.cfg.economy {

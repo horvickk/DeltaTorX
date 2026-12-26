@@ -94,6 +94,10 @@ pub struct Profile {
     pub exit: String,
     pub custom_bridge: String,
     pub chain: String,
+    pub gate: String,
+    pub kill_switch: bool,
+    pub tray: bool,
+    pub startup: bool,
     pub racers: Vec<Transport>,
     pub memory: bool,
     pub recovery: bool,
@@ -116,6 +120,10 @@ impl Default for Profile {
             exit: String::new(),
             custom_bridge: String::new(),
             chain: String::new(),
+            gate: String::new(),
+            kill_switch: false,
+            tray: true,
+            startup: false,
             racers: vec![Transport::Direct, Transport::Obfs4, Transport::Snowflake],
             memory: true,
             recovery: true,
@@ -161,7 +169,15 @@ impl Profile {
             ));
         }
         crate::route::processes(self)?;
-        crate::route::rules(self, "tor")?;
+        let rules=crate::route::rules(self, "tor")?;
+        if self.kill_switch && self.mode==Mode::Tunnel &&
+            (self.split!=Split::Off || rules.iter().any(|rule|rule["outbound"]=="uplink")) {
+            return Err(invalid("Kill Switch needs Full tunnel without app exclusions or bypass rules."));
+        }
+        if !self.gate.is_empty(){
+            crate::gate::endpoint(&self.gate)?;
+            if !self.chain.trim().is_empty(){return Err(invalid("Choose VPN Gate or a SOCKS5 relay, one at a time."))}
+        }
         self.directives()?;
         self.relay()?;
         Ok(())

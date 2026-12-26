@@ -72,7 +72,7 @@ impl Host for Platform {
         cfg: &deltatorx_core::Profile,
         tor_port: u16,
     ) -> io::Result<Option<std::net::TcpStream>> {
-        if is_admin() {
+        if is_admin() && !cfg.kill_switch {
             return Ok(None);
         }
         crate::elevation::request(cfg, tor_port).map(Some)
