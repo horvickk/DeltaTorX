@@ -59,10 +59,25 @@ fn handshake(pipe: &mut TcpStream, target: &[u8]) -> io::Result<()> {
 }
 
 pub fn verify(port: u16, listener: TcpListener, chain: bool) -> io::Result<()> {
+    let client = TcpStream::connect(("127.0.0.1", port))?;
+    check(client, listener, chain, "http://probe.invalid/check")
+}
+
+pub fn tun(listener: TcpListener) -> io::Result<()> {
+    let ip = crate::tunnel::resolve("probe.invalid")?;
+    let client = TcpStream::connect_timeout(&(ip, 80).into(), Duration::from_secs(5))?;
+    check(client, listener, false, "/check")?;
+    println!("Windows TUN DNS to virtual address to HTTP through SOCKS5 passed.");
+    Ok(())
+}
+
+fn check(mut client: TcpStream, listener: TcpListener, chain: bool, path: &str) -> io::Result<()> {
     let mock = thread::spawn(move || peer(listener, chain));
-    let mut client = TcpStream::connect(("127.0.0.1", port))?;
     client.set_read_timeout(Some(Duration::from_secs(8)))?;
-    client.write_all(b"GET http://probe.invalid/check HTTP/1.1\r\nHost: probe.invalid\r\nConnection: close\r\n\r\n")?;
+    write!(
+        client,
+        "GET {path} HTTP/1.1\r\nHost: probe.invalid\r\nConnection: close\r\n\r\n"
+    )?;
     let mut result = String::new();
     let received = client.take(8192).read_to_string(&mut result);
     mock.join()

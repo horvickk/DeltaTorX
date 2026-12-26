@@ -9,6 +9,11 @@ on:
       - '.github/workflows/windows-build.yml'
       - 'Android/app/src/main/assets/bridges/**'
   workflow_dispatch:
+    inputs:
+      live_check:
+        description: Check a public Tor circuit on the isolated Windows test adapter
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       version:
@@ -20,7 +25,7 @@ jobs:
   build:
     runs-on: windows-2022
     env:
-      DELTATORX_VERSION: ${{ inputs.version || '1.1.0' }}
+      DELTATORX_VERSION: ${{ inputs.version || '1.2.0' }}
     defaults:
       run:
         working-directory: Desktop
@@ -48,8 +53,15 @@ jobs:
       - name: Test Rust core and bundled executables offline
         run: |
           $env:DTX_TEST_WINDOWS_PROXY = '1'
+          $env:DTX_TEST_WINDOWS_TUN = '1'
           $env:DELTATORX_TEST_ENGINES = (Resolve-Path 'dist/DeltaTorX/engines').Path
           cargo test --workspace --locked --release -- --nocapture
+      - name: Check an isolated live Windows circuit
+        if: github.event_name == 'workflow_dispatch' && inputs.live_check
+        run: |
+          $env:DTX_LIVE = '1'
+          $env:DELTATORX_TEST_ENGINES = (Resolve-Path 'dist/DeltaTorX/engines').Path
+          cargo test --locked --release -p deltatorx-core public_route -- --ignored --nocapture
       - name: Render the native Windows UI
         run: ./tools/window.ps1
       - uses: actions/upload-artifact@v4

@@ -242,13 +242,13 @@ class MainActivity : ComponentActivity() {
             lead = "لطفاً در اولین اتصال صبور باشید"
         ),
         AppState.NoticeBlock(
-            text = "After every successful connection, DeltaTor remembers the connection " +
+            text = "After every successful connection, DeltaTorX remembers the connection " +
                 "paths it used on your network, and after about 2 to 3 connections the time " +
                 "a connect takes comes down.",
             lead = "Please be patient on your first connection"
         ),
         AppState.NoticeBlock(
-            text = "После каждого успешного подключения DeltaTor запоминает пути подключения, " +
+            text = "После каждого успешного подключения DeltaTorX запоминает пути подключения, " +
                 "которые он использовал в вашей сети, и после примерно 2-3 подключений время, " +
                 "необходимое для подключения, сокращается.",
             lead = "Пожалуйста, будьте терпеливы при первом подключении"
@@ -916,7 +916,7 @@ private fun UpdateAvailableDialog(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    "Android needs you to allow DeltaTor to install apps from " +
+                    "Android needs you to allow DeltaTorX to install apps from " +
                         "this source before it can update itself. Tap Open " +
                         "Settings, turn the switch on, then come back.",
                     style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
@@ -924,7 +924,7 @@ private fun UpdateAvailableDialog(
                 )
             } else {
                 Text(
-                    "DeltaTor $version is available",
+                    "DeltaTorX $version is available",
                     style = MaterialTheme.typography.bodyMedium.copy(
                         fontWeight = FontWeight.Bold,
                         lineHeight = 20.sp
@@ -1635,7 +1635,7 @@ private fun Header(
                 color = DeltaTor.Text
             )
             Text(
-                "TOR",
+                "TORX",
                 style = MaterialTheme.typography.titleLarge.copy(
                     letterSpacing = 2.6.sp,
                     fontSize = 16.sp
@@ -4134,7 +4134,7 @@ private fun LazyListScope.AdvancedItems(
             SettingsCard {
                 CardTitle("SOCKS5 PORT")
                 Text(
-                    "The local port DeltaTor listens on. Tor and the transport " +
+                    "The local port DeltaTorX listens on. Tor and the transport " +
                         "helpers use the ports just above it.",
                     style = MaterialTheme.typography.bodySmall.copy(letterSpacing = 0.2.sp),
                     color = DeltaTor.Muted
@@ -4804,7 +4804,7 @@ private fun LogScreen(onBack: () -> Unit) {
         val text = nodes.filterIsInstance<LogNode.Row>().joinToString("\n") { it.entry.raw }
         if (text.isBlank()) return
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        clipboard.setPrimaryClip(ClipData.newPlainText("DeltaTor connection log", text))
+        clipboard.setPrimaryClip(ClipData.newPlainText("DeltaTorX connection log", text))
         copied = true
     }
 

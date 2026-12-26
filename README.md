@@ -7,16 +7,21 @@ ZIP or Android APK from [Releases](https://github.com/horvickk/DeltaTorX/release
 
 ![DeltaTorX desktop dashboard](Desktop/screenshots/windows.png)
 
-The Rust client includes Tor and Lyrebird. Connect using Windows system proxy,
-a local SOCKS5 listener or a full TCP tunnel with DNS. The last mode needs
-administrator rights. Choose Automatic to race Direct, obfs4 and Snowflake,
-or select a transport in Settings. Click Test to repeat the latency check.
+Launch the Rust client normally. Choose System proxy, Local SOCKS5 or Full
+tunnel. Full tunnel requests Windows permission for a separate helper and
+checks an HTTPS connection through the virtual adapter. Press Test to
+repeat the check. Economy mode limits automatic selection to two Tor clients.
 
-The [desktop guide](Desktop/README.md) covers the optional SOCKS5 relay, bridge
-settings, routing limits and building from source. The desktop network core is
-tested on Windows and Linux. Published desktop packages currently target Windows.
+The [desktop guide](Desktop/README.md) covers bridge lists, split tunneling,
+routing presets, Tor settings, the SOCKS5 relay, automatic update checks and
+build instructions. The portable Rust core is tested on Windows and Linux.
 
 ## Android
+
+**Starting with v1.2.0**, the app is named DeltaTorX and uses
+`io.horvickk.deltatorx`. Android installs it separately from the older
+`io.horvickk.deltator` package. Disconnect the old app and copy your settings
+before removing it. Open the new app to grant VPN permission.
 
 The Android app is built on one idea. **Connecting should
 just work, and it should be fast — even on networks that try to block Tor.** Instead of
@@ -273,7 +278,7 @@ keystore.
 
 | Workflow | Trigger | Does |
 |---|---|---|
-| `android-build.yml` | push to `main`/`android`/`test`, manual | unit tests, debug APK, sources and native symbols as artifacts |
+| `android-build.yml` | push to `main`/`android`/`test`, Android PR, manual | unit tests, debug APK, sources and native symbols as artifacts |
 | `tor-arm64.yml` | manual | rebuild the ARM64 core as a reviewable artifact |
 | `windows-build.yml` | Windows branch, desktop PR, manual or release | Rust tests on Linux and Windows, installer, portable ZIP and offline package checks |
 | `release.yml` | tag `v*`, manual with a tag input or explicit release commit | verified Android and Windows packages, SHA-256 checksums and GitHub release |
@@ -283,7 +288,7 @@ A release from a merge requires both a commit subject of exactly
 in `releases/vX.Y.Z.md`. The legacy `Android/releases/` location is also supported.
 Ordinary merges do not start a release.
 
-Debug builds use `io.horvickk.deltator.debug` and install alongside the release
+Debug builds use `io.horvickk.deltatorx.debug` and install alongside the release
 with separate settings. Both versions use the same local proxy port by default.
 Disconnect one before starting the other.
 

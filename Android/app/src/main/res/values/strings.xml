@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">DeltaTor</string>
+    <string name="app_name">DeltaTorX</string>
     <string name="channel_vpn_status">VPN Status</string>
-    <string name="channel_vpn_status_desc">Shows current DeltaTor connection status</string>
-    <string name="channel_updates">DeltaTor Updates</string>
-    <string name="channel_updates_desc">Alerts when a new DeltaTor release is published</string>
+    <string name="channel_vpn_status_desc">Shows current DeltaTorX connection status</string>
+    <string name="channel_updates">DeltaTorX Updates</string>
+    <string name="channel_updates_desc">Alerts when a new DeltaTorX release is published</string>
     <string name="chain_intro_title">When to use Proxy Chain</string>
     <string name="chain_intro_body">Proxy Chain sends traffic through Tor and then a public VPN Gate server. It can help when a service rejects Tor exits. The extra hop may slow down your connection.</string>
     <string name="chain_loading">Loading servers…</string>

@@ -48,6 +48,19 @@ impl Control {
             if line.as_bytes()[3] == b' ' {
                 return Ok(reply);
             }
+            if line.as_bytes()[3] == b'+' {
+                loop {
+                    let mut data = String::new();
+                    if self.0.read_line(&mut data)? == 0 || reply.len() > 131072 {
+                        return Err(invalid("Invalid Tor data block."));
+                    }
+                    if data.trim_end() == "." {
+                        break;
+                    }
+                    reply.push_str(&data);
+                }
+                continue;
+            }
             if line.as_bytes()[3] != b'-' || reply.len() > 32768 {
                 return Err(invalid("Unexpected Tor reply."));
             }

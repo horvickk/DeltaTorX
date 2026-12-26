@@ -1,5 +1,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#[cfg(windows)]
+mod elevation;
 mod icon;
+mod maintenance;
 mod platform;
 mod view;
 
@@ -42,9 +45,29 @@ fn main() {
 
 fn launch() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = std::env::args().collect();
+    #[cfg(windows)]
+    if args.get(1).is_some_and(|x| x == "--check-elevation") {
+        return Ok(elevation::verify()?);
+    }
+    #[cfg(windows)]
+    if args
+        .get(1)
+        .is_some_and(|x| x == "--tunnel-worker" || x == "--test-tunnel-worker")
+    {
+        if args.len() != 4 {
+            return Err("Invalid tunnel arguments.".into());
+        }
+        return Ok(elevation::serve(
+            &engines()?,
+            args[2].parse()?,
+            args[3].parse()?,
+            args[1] == "--test-tunnel-worker",
+        )?);
+    }
     let test = args.iter().any(|a| a == "--self-test");
     let preview = args.iter().any(|a| a == "--preview");
-    let root = if test || preview {
+    let idle_test = args.iter().any(|a| a == "--idle-check");
+    let root = if test || preview || idle_test {
         std::env::temp_dir().join(format!("DeltaTorX check {}", std::process::id()))
     } else {
         platform::state_dir()?
@@ -68,17 +91,21 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|_| io::Error::other("DeltaTorX is already running."))?;
     platform::restore(&root)?;
     let path = root.join("settings.json");
-    let settings: Profile = fs::read(&path)
+    let mut settings: Profile = fs::read(&path)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default();
+    if idle_test {
+        settings.updates = false;
+        settings.bridge_updates = false;
+    }
     let (tx, rx) = mpsc::channel::<Command>();
     let status = Arc::new(Mutex::new(Snapshot::default()));
     let shared = status.clone();
     let dir = root.clone();
     let bin = engines()?;
     let worker = std::thread::spawn(move || core::run(platform::Platform, bin, dir, rx, shared));
-    let native = eframe::NativeOptions {
+    let mut native = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([850., 614.])
             .with_min_inner_size([780., 580.])
@@ -89,12 +116,25 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
             }),
         ..Default::default()
     };
+    if settings.economy {
+        native.wgpu_options.desired_maximum_frame_latency = Some(1);
+        if let eframe::egui_wgpu::WgpuSetup::CreateNew(device) = &mut native.wgpu_options.wgpu_setup
+        {
+            device.power_preference = eframe::wgpu::PowerPreference::LowPower;
+            let make = device.device_descriptor.clone();
+            device.device_descriptor = Arc::new(move |adapter| {
+                let mut descriptor = make(adapter);
+                descriptor.memory_hints = eframe::wgpu::MemoryHints::MemoryUsage;
+                descriptor
+            });
+        }
+    }
     let result = eframe::run_native(
         "DeltaTorX",
         native,
         Box::new(move |cc| {
             Ok(Box::new(view::App::new(
-                cc, settings, path, tx, status, preview,
+                cc, settings, path, tx, status, preview, idle_test,
             )))
         }),
     );
@@ -103,7 +143,7 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
     let joined = worker.join();
     platform::restore(&root)?;
     drop(lock);
-    if preview {
+    if preview || idle_test {
         let _ = fs::remove_dir_all(root);
     }
     if joined.is_err() {

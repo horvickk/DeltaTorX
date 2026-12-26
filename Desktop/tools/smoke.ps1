@@ -7,7 +7,8 @@ $temp = Join-Path ([System.IO.Path]::GetTempPath()) ("DeltaTorX QA " + [guid]::N
 function Test-Client([string]$Path) {
     $exe = Join-Path $Path 'DeltaTorX.exe'
     if ((Get-Item $exe).VersionInfo.ProductVersion -ne $Version) { throw 'Incorrect package version' }
-    foreach ($f in 'engines/tor/tor.exe','engines/tor/pluggable_transports/lyrebird.exe',
+    foreach ($f in 'engines/tor/tor.exe','engines/tor/pluggable_transports/lyrebird.exe','engines/dnstt-client.exe',
+             'engines/rules/geoip-ru.srs','engines/rules/geosite-category-ads-all.srs',
              'engines/data/geoip','engines/data/geoip6','engines/sing-box.exe',
              'engines/docs/sing-box-source.zip','Third-party.txt','LICENSE.txt') {
         if (!(Test-Path (Join-Path $Path $f))) { throw "Missing $f" }

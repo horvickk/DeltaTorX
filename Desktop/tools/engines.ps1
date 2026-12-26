@@ -25,3 +25,30 @@ if ($LASTEXITCODE) { throw "Tor extraction failed" }
 tar.exe -xf "$cache/$router" -C vendor --strip-components 1
 if ($LASTEXITCODE) { throw "sing-box extraction failed" }
 Get-ChildItem vendor -Recurse -File | ForEach-Object { Write-Host "Installed $($_.FullName.Substring($PWD.Path.Length))" }
+
+# Use pinned snapshots of the mobile presets. No rule-set network requests
+# are made at tunnel startup. Only rule sets referenced by the profile load.
+$rules = "$PWD/vendor/rules"
+New-Item -ItemType Directory -Force $rules | Out-Null
+function Get-Rules([string]$Repo,[string]$Commit,[string]$LicenseCommit,[string[]]$Names) {
+    $source = "$cache/$Repo"
+    if (!(Test-Path "$source/.git")) { git init -q $source }
+    foreach ($ref in @($Commit,$LicenseCommit)) {
+        git -C $source fetch --quiet --depth=1 --no-tags "https://github.com/SagerNet/$Repo.git" $ref
+        if ($LASTEXITCODE) { throw "Cannot get rules from $Repo" }
+    }
+    git -C $source archive -o "$cache/$Repo.tar" $Commit -- @Names
+    if ($LASTEXITCODE) { throw "Cannot archive $Repo" }
+    tar.exe -xf "$cache/$Repo.tar" -C $rules
+    if ($LASTEXITCODE) { throw "Cannot unpack $Repo" }
+    git -C $source show "${LicenseCommit}:LICENSE" | Set-Content "vendor/docs/$Repo-license.txt" -Encoding utf8
+    if ($LASTEXITCODE) { throw "Missing $Repo license" }
+}
+Get-Rules 'sing-geoip' 'c948ee42f8a031c96bda72b172dc97a9906083d5' 'ecd02c178af5efbac38d427a8d178f940327de1f' @('geoip-*.srs')
+Get-Rules 'sing-geosite' 'e3b748b84f88df0a1b0fd793722aa91a12bf13bf' 'dd64ae0ebf2ee69166c0510042b3e96c085f27df' @('geosite-*.srs')
+
+$env:GOBIN = "$PWD/vendor"
+go install -trimpath -ldflags="-s -w" www.bamsoftware.com/git/dnstt.git/dnstt-client@v1.20260501.0
+if ($LASTEXITCODE) { throw 'Cannot build pinned dnstt-client' }
+go version -m vendor/dnstt-client.exe | Set-Content vendor/docs/dnstt-dependencies.txt
+'www.bamsoftware.com/git/dnstt.git v1.20260501.0, CC0-1.0, https://www.bamsoftware.com/software/dnstt/' | Add-Content vendor/docs/dnstt-dependencies.txt

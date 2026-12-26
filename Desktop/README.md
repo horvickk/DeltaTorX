@@ -1,73 +1,118 @@
 # DeltaTorX for Windows
 
-The desktop client is written in Rust. It includes a portable network core, an
-egui interface and Windows adapters for process lifetime and proxy settings.
-It does not require .NET, a browser or a Rust installation.
+Start DeltaTorX.exe as an ordinary user on Windows 10 version 2004 or newer, or
+Windows 11 x64. Choose the installer or unpack the entire portable ZIP in a
+trusted folder. Both versions use %LOCALAPPDATA%\DeltaTorX for settings, cached
+lists, downloads and Tor state. Only one instance can run at a time.
 
-## Getting started
+## Connecting
 
-Use Windows 10 version 2004 or later, or Windows 11 on x64. Choose the installer
-or extract the entire portable ZIP to a trusted directory. Launch DeltaTorX.exe.
-Use only one copy at a time. The installer and portable copy share settings and
-Tor state under %LOCALAPPDATA%\DeltaTorX.
+Choose a mode and press the power button. The first circuit may take several
+minutes. Use the same button to cancel or disconnect.
 
-Choose a mode and press the power button. Disconnect with the same button.
-The initial connection can take a few minutes. The progress display shows the
-first ready Tor circuit. A failed latency test can indicate a destination or
-relay problem even when Tor is connected.
+- **System proxy** changes the current user's Internet settings after the local
+  route passes an HTTPS check. Apps that ignore the Windows proxy are unaffected.
+  Previous settings are restored on disconnect or on the next launch after a crash.
+- **Full tunnel** routes TCP and handles DNS through a virtual adapter. Accept
+  the Windows prompt to start the separate routing helper. The window stays open.
+  Only the helper and its routing process need elevation. If you already launched
+  as administrator, there is no second prompt.
+- **Local SOCKS5** leaves system settings unchanged. Configure each app to use
+  the endpoint shown on screen, normally 127.0.0.1:9050. Enable remote DNS in that
+  app. The local listener accepts SOCKS5 and HTTP CONNECT.
 
-- System proxy is the default. DeltaTorX switches the current user's Windows
-  Internet settings only after the Tor circuit and loopback listener are ready.
-  Applications that ignore system proxies are unaffected. Previously saved
-  settings are restored on disconnect or on the next launch after a crash.
-- Local SOCKS5 leaves Windows network settings alone. Configure the app you want
-  to use with the displayed endpoint (default 127.0.0.1:9050). Prefer remote DNS
-  in that app. The local listener accepts SOCKS5 and HTTP CONNECT.
-- Full tunnel requires launching DeltaTorX as administrator. It uses a virtual
-  adapter for TCP and remote DNS over HTTPS. The Tor and bridge processes must
-  reach the underlying network to maintain the circuit. Tor does not carry
-  general UDP. Voice calls, games and some other apps may fail in this mode.
-  This is not an always-on kill switch. Normal routing resumes after shutdown.
+Full tunnel establishes the adapter before starting Tor. This prevents a live
+guard connection from changing routes in the middle of a session. The tunnel
+returns short-lived virtual addresses for A and AAAA queries, then sends the
+original destination name to the SOCKS peer. Other DNS queries use DoH through
+the selected route. The bundled Tor and bridge processes must reach the physical
+network. Explicit direct rules also use it. Ordinary UDP cannot travel over Tor.
+This can affect voice calls and games. Normal routing resumes on disconnect or
+while restarting the adapter. There is no always-on kill switch.
+
+**Test** measures an HTTPS request to check.torproject.org, including setup
+time. In Full tunnel it asks the virtual DNS server and connects through Wintun.
+Other modes use the local proxy. A connection without an extra relay must return
+a recognized Tor exit. The exit IP and country, if known, appear below the ring.
+A failed HTTPS check can also mean the check service is unavailable. The
+counters include Tor protocol traffic.
 
 ## Settings
 
-Automatic races Direct, obfs4 and Snowflake and stops the remaining processes
-when a circuit is ready. You can also choose WebTunnel or supply a single bridge.
-The bundled bridge snapshots come from this repository's Android assets.
-Leave the exit field empty for Tor's default choice or enter a two-letter country
-preference. Tor may choose another exit if the requested country is unavailable.
+![Windows settings](screenshots/settings.png)
 
-The optional Proxy Chain field accepts a SOCKS5 endpoint without credentials.
-The relay is the hop after Tor. This release has no SSTP server directory.
-Bridge and relay settings are saved as plain text in the current user's folder.
-Do not put passwords or other sensitive material in these fields.
+- **General** selects the transport, exit country codes, port and optional
+  second SOCKS5 hop. Enter one relay as host and port, with no credentials.
+  It is contacted through Tor. The Android VPN Gate SSTP directory is not
+  available on Windows. Exit preferences affect new circuits. Existing streams
+  can continue on their original circuits. Reconnect for other route changes.
+- **Economy mode** starts the preferred transport first. If it is slow, a
+  second can start after seven seconds. No more than two Tor candidates run at
+  once. With economy off, Automatic starts all selected candidates immediately.
+  The client stops the other candidates once the first circuit is ready.
+  Economy also lowers the refresh rate and requests a low-power GPU at startup.
+- **Bridges** lets you select automatic transports and paste multiple custom
+  bridge lines. Combined mixes bundled or cached lists. Fresh uses the 72-hour
+  snapshots. DNSTT uses the bundled HTTPS resolver profiles. With memory enabled,
+  the client prioritizes the last successful transport and recognizes working
+  bridge fingerprints. Copy working bridges or clear this memory on the same tab.
+  Recovery makes one more attempt with standard Tor settings after a failure.
+- **Routes** is an ordered list. Country presets, ad blocking and direct routing
+  are opt-in. The first matching rule wins. Use proxy, bypass or block followed
+  by a space and a selector. Available selectors are full, domain, keyword,
+  regexp, ip, port, protocol, geosite and geoip. IP filters match known literal
+  destinations. For names resolved at the Tor exit, use domain or geosite rules.
+  GeoIP and GeoSite snapshots are packaged with the release.
+- **Apps** applies to Full tunnel. Choose whether selected executables bypass
+  Tor or are the only ones using Tor. Drop EXEs, enter file names or select
+  running apps. Matches apply to all processes with the same file name.
+  Application exclusions precede custom destination rules. Bypassed traffic
+  can expose your normal network address.
+- **Tor config** accepts a restricted set of tuning options. The client owns
+  listeners, authentication, process paths and the data directory.
+- **Activity** retains up to 128 status events for the current session in memory.
+  Recording and automatic recovery are optional.
+- **Updates** checks GitHub daily by default. You can check manually and
+  download an installer. DeltaTorX checks its SHA-256 digest against the GitHub
+  release metadata. Close the app before launching the installer yourself.
+  Windows executables are currently unsigned.
 
-Latency measures a TCP CONNECT through Tor (and the configured relay, if present)
-to 1.1.1.1:443 on connection and when you click Test. Download and upload counters
-come from Tor and include protocol overhead. There are no analytics or automatic
-log uploads. Close the client before updating or uninstalling it.
+## Data and network requests
+
+The client stores preferences and bridge information locally as plain text.
+Avoid including passwords in any field. There are no analytics or automatic
+log uploads. Update checks and manual bridge downloads can reach GitHub directly
+while disconnected. While connected, the client uses the local proxy. Automatic
+bridge refresh runs at most daily after successful downloads and keeps the last
+usable lists if a source is unavailable. Disconnect other VPNs before testing
+a tunnel failure and check Activity for the last completed stage.
 
 ## Development
 
-From this directory on Windows, install stable Rust MSVC, Visual Studio C++ Build
-Tools, Git, Python 3 and Inno Setup 6. Run the following in PowerShell.
+Install stable Rust MSVC, Visual Studio C++ Build Tools, Git, Go, Python 3 and
+Inno Setup 6. Run these commands in PowerShell from Desktop.
 
     ./tools/engines.ps1
     cargo build --release --locked
     ./tools/stage.ps1
     $env:DELTATORX_TEST_ENGINES = (Resolve-Path dist/DeltaTorX/engines).Path
     cargo test --workspace --locked --release
-    ./tools/package.ps1 -Version 1.1.0
-    ./tools/smoke.ps1 -Version 1.1.0
+    ./tools/package.ps1 -Version 1.2.0
+    ./tools/smoke.ps1 -Version 1.2.0
 
-The package script includes third-party notices and corresponding source for the
-standalone sing-box routing executable. The hashes for the official Tor Expert
-Bundle and sing-box are checked before extraction. No application signing key is
-stored in the repository. Windows executables are currently unsigned.
+The package includes third-party notices and source for the standalone sing-box
+routing executable. The build verifies the pinned Tor and sing-box archives and
+uses fixed versions of DNSTT and the geographic rule sets.
 
-The core directory contains the portable session manager, configuration,
-Tor control client, SOCKS5 tests and routing plan. Hardware and Windows
-integration live behind the Host trait. On Linux, run `cargo test --locked -p deltatorx-core`
-from the Desktop directory. A Linux package is not included in this release.
+The portable session manager, transport profiles, Tor control client and
+routing rules live in the core crate. Windows integration is behind the Host
+trait. On Linux, run cargo test --locked -p deltatorx-core from Desktop.
+There is no Linux package yet.
+
+The Windows workflow uses an isolated Wintun subnet on a disposable runner.
+It tests the helper lifetime, DNS, HTTP and the installed and portable copies.
+An optional live check on manual dispatch requires a public Tor circuit and
+checks the Tor exit, ip.me and a second HTTPS request. It does not replace the
+runner's default route.
 
 [All releases](https://github.com/horvickk/DeltaTorX/releases)
