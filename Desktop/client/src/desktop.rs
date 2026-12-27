@@ -294,3 +294,40 @@ fn startup_value_round_trip() {
     assert_eq!(value, Some(command().unwrap()));
     assert_eq!(query(&key, &name).unwrap(), None);
 }
+
+#[test]
+fn tray_minimize_and_restore() {
+    if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted") {
+        return;
+    }
+    unsafe {
+        // Use the actual subclass on an isolated HWND, without Explorer automation.
+        let hwnd = CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            wide("DeltaTorX tray smoke test").as_ptr(),
+            WS_OVERLAPPEDWINDOW,
+            0,
+            0,
+            160,
+            80,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null(),
+        );
+        assert!(!hwnd.is_null());
+        assert_ne!(SetWindowSubclass(hwnd, Some(events), 1, 0), 0);
+        let icon = notify(hwnd, NIM_ADD, "DeltaTorX test");
+        ENABLED.store(true, Ordering::Relaxed);
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        assert_ne!(IsWindowVisible(hwnd), 0);
+        SendMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
+        assert_eq!(IsWindowVisible(hwnd), 0);
+        SendMessageW(hwnd, EVENT, 1, WM_LBUTTONUP as isize);
+        assert_ne!(IsWindowVisible(hwnd), 0);
+        DestroyWindow(hwnd);
+        ENABLED.store(false, Ordering::Relaxed);
+        println!("Tray minimize and restore passed. Shell accepted icon: {icon}");
+    }
+}

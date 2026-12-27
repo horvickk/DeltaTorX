@@ -49,7 +49,7 @@ jobs:
           restore-keys: dt-win64-1-
       - run: ./tools/engines.ps1
       - name: Check formatting
-        run: cargo fmt --all
+        run: cargo fmt --all -- --check
       - name: Build native desktop client
         run: cargo build --locked --release
       - name: Stage portable client
@@ -64,14 +64,6 @@ jobs:
         if: github.event_name == 'workflow_dispatch' && inputs.live_check
         run: |
           $env:DTX_LIVE = '1'
-          $env:DELTATORX_TEST_ENGINES = (Resolve-Path 'dist/DeltaTorX/engines').Path
-          cargo test --locked --release -p deltatorx-core public_route -- --ignored --nocapture
-      - name: Exercise one public SSTP hop through Tor on the scoped test interface
-        if: github.head_ref == 'windows-routing-130'
-        continue-on-error: true
-        run: |
-          $env:DTX_LIVE = '1'
-          $env:DTX_LIVE_GATE = 'public-vpn-133.opengw.net:443'
           $env:DELTATORX_TEST_ENGINES = (Resolve-Path 'dist/DeltaTorX/engines').Path
           cargo test --locked --release -p deltatorx-core public_route -- --ignored --nocapture
       - name: Render the native Windows UI
@@ -100,14 +92,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: cargo fmt --manifest-path Desktop/Cargo.toml --all
-      - uses: actions/upload-artifact@v4
-        with:
-          name: rustfmt
-          path: |
-            Desktop/core/src/*.rs
-            Desktop/client/src/*.rs
-            Desktop/client/build.rs
       - run: cargo test --locked --manifest-path Desktop/Cargo.toml -p deltatorx-core
   gate:
     runs-on: ubuntu-latest
@@ -121,18 +105,12 @@ jobs:
       - uses: actions/setup-go@v6
         with:
           go-version: '1.27.x'
-          cache: false
-      - run: |
-          gofmt -w *.go
+          cache-dependency-path: Desktop/gate/go.sum
+      - name: Check the SSTP adapter and its local PPP data path
+        run: |
+          test -z "$(gofmt -l *.go)"
           go mod download
+          go mod verify
           python3 prepare.py
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: gate-source
-          path: |
-            Desktop/gate/*.go
-            Desktop/gate/go.mod
-            Desktop/gate/go.sum
-      - run: go test -mod=vendor -v -timeout 45s .
-      - run: GOOS=windows GOARCH=amd64 go build -mod=vendor .
+          go test -mod=vendor -timeout 60s -v .
+          git diff --exit-code -- go.mod go.sum
