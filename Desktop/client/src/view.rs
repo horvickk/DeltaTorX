@@ -705,14 +705,15 @@ impl App {
                 ui.colored_label(
                     MINT,
                     format!(
-                        "{phase}   ·   {} / {}   ·   {} s",
+                        "{phase}   ·   {}%   ·   {} / {}   ·   {} s",
+                        count * 100 / job.size,
                         bytes(count),
                         bytes(job.size),
                         job.started.elapsed().as_secs()
                     ),
                 );
             });
-            ui.add(ProgressBar::new(fraction).fill(PURPLE).show_percentage());
+            ui.add(ProgressBar::new(fraction).fill(PURPLE).desired_height(10.));
         } else {
             ui.horizontal_wrapped(|ui| {
                 let enabled = network && !maintenance.checking;

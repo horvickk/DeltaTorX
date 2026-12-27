@@ -85,7 +85,13 @@ fn refresh(dir: &Path, port: Option<u16>) -> Listing {
 impl Directory {
     pub fn preview(&mut self, draft: &mut Profile) {
         self.cached = true;
-        self.set(parse("=== Japan (JP) ===\nsample-1.opengw.net:443\n=== Korea (KR) ===\nsample-2.opengw.net:5555\n=== Germany (DE) ===\nsample-3.opengw.net:443", false), false);
+        let sample = "=== Japan (JP) ===
+sample-1.opengw.net:443
+=== Korea (KR) ===
+sample-2.opengw.net:5555
+=== Germany (DE) ===
+sample-3.opengw.net:443";
+        self.set(parse(sample, false), false);
         draft.gate.clone_from(&self.entries[0].endpoint);
     }
 
@@ -210,9 +216,9 @@ impl Directory {
                 draft.chain.clear();
             }
             let label = if !draft.gate.is_empty() {
-                format!("Tor  →  SSTP  ·  {}", draft.gate)
+                format!("Tor + SSTP  ·  {}", draft.gate)
             } else if !draft.chain.is_empty() {
-                "Tor  →  SOCKS5".into()
+                "Tor + SOCKS5".into()
             } else {
                 "Tor only".into()
             };
