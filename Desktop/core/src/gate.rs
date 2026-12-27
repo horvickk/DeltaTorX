@@ -1,6 +1,11 @@
 //! VPN Gate directory entries are untrusted. Only one label beneath opengw.net
 //! is allowed. No addresses, options or login data are taken from the CSV.
-use std::{collections::HashSet, io};
+use std::{
+    collections::HashSet,
+    io,
+    net::{TcpStream, ToSocketAddrs},
+    time::{Duration, Instant},
+};
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Server {
     pub endpoint: String,
@@ -25,6 +30,28 @@ pub fn endpoint(value: &str) -> io::Result<(&str, u16)> {
     let port = p.parse::<u16>().ok().filter(|n| *n > 0).ok_or_else(bad)?;
     Ok((host, port))
 }
+
+/// TCP setup time to the advertised SSTP port, including name resolution.
+/// A connected client delegates the hostname to its local SOCKS route. A
+/// failed proxy request must never cause a direct DNS lookup or connection.
+pub fn latency(server: &Server, proxy: Option<u16>) -> io::Result<u64> {
+    let (host, port) = endpoint(&server.endpoint)?;
+    let start = Instant::now();
+    if let Some(proxy) = proxy {
+        crate::socks::connect_via_proxy(proxy, host, port)?;
+    } else {
+        let timeout = Duration::from_secs(4);
+        let connected = (host, port).to_socket_addrs()?.any(|addr| {
+            let left = timeout.saturating_sub(start.elapsed());
+            !left.is_zero() && TcpStream::connect_timeout(&addr, left).is_ok()
+        });
+        if !connected {
+            return Err(io::Error::other("VPN Gate server unreachable."));
+        }
+    }
+    Ok((start.elapsed().as_millis() as u64).max(1))
+}
+
 pub fn parse(input: &str, csv: bool) -> Vec<Server> {
     let mut list = Vec::new();
     let mut seen = HashSet::new();
@@ -113,5 +140,35 @@ fn rejects_malformed_and_duplicate_servers() {
         "127.0.0.1:443",
     ] {
         assert!(endpoint(untrusted).is_err())
+    }
+}
+
+#[test]
+fn pings_use_the_selected_hostname_and_port_via_socks() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let server = parse("sample.opengw.net:5555", false).pop().unwrap();
+    for reply in [0, 5] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let proxy = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut hello = [0; 3];
+            stream.read_exact(&mut hello).unwrap();
+            assert_eq!(hello, [5, 1, 0]);
+            stream.write_all(&[5, 0]).unwrap();
+            let expected = b"\x05\x01\x00\x03\x11sample.opengw.net\x15\xb3";
+            let mut request = [0; 24];
+            stream.read_exact(&mut request).unwrap();
+            assert_eq!(&request, expected);
+            stream
+                .write_all(&[5, reply, 0, 1, 0, 0, 0, 0, 0, 0])
+                .unwrap();
+        });
+        assert_eq!(latency(&server, Some(port)).is_ok(), reply == 0);
+        proxy.join().unwrap();
     }
 }

@@ -459,8 +459,16 @@ impl App {
             Stroke::new(2.0_f32, accent.gamma_multiply(0.45)),
         );
         if pending {
-            let t = ui.input(|i| i.time) as f32;
-            arc(&p, center, 89., t * 3., 1.4, 4., accent);
+            // Drive only the visible ring at the display refresh rate. Tor's
+            // slower status polling (including Economy mode) is independent.
+            let visible = !ui.input(|i| i.viewport().minimized == Some(true));
+            #[cfg(windows)]
+            let visible = visible && self.tray.as_ref().is_none_or(|tray| tray.visible());
+            if visible {
+                ui.ctx().request_repaint();
+            }
+            let angle = ui.input(|i| (i.time * 3.0) % std::f64::consts::TAU) as f32;
+            arc(&p, center, 89., angle, 1.4, 4., accent);
             mid(&p, x, cy, &format!("{max}%"), 32., accent);
         } else {
             p.circle_stroke(
@@ -666,6 +674,75 @@ impl App {
         }
     }
 
+    fn updates(&mut self, ui: &mut Ui, network: bool, port: Option<u16>) {
+        use crate::maintenance::Stage;
+        section(ui, "Application updates");
+        help(
+            ui,
+            &format!("Installed version   ·   {VERSION}   ·   Windows x64"),
+        );
+        ui.checkbox(&mut self.draft.updates, "Check GitHub for updates daily");
+        help(ui, "Downloads use your local proxy when connected and contact GitHub directly when disconnected.");
+        let maintenance = &mut self.maintenance;
+        if let Some(job) = &maintenance.transfer {
+            let (phase, count) = match job.stage {
+                Stage::Download(n) => ("Downloading installer", n),
+                Stage::Verify(n) => ("Verifying SHA-256", n),
+            };
+            let fraction = count as f32 / job.size as f32;
+            ui.horizontal(|ui| {
+                let title = if job.cancelling() {
+                    "Cancelling…"
+                } else {
+                    "Cancel download"
+                };
+                if ui
+                    .add_enabled(!job.cancelling(), Button::new(title))
+                    .clicked()
+                {
+                    job.cancel();
+                }
+                ui.colored_label(
+                    MINT,
+                    format!(
+                        "{phase}   ·   {}%   ·   {} / {}   ·   {} s",
+                        count * 100 / job.size,
+                        bytes(count),
+                        bytes(job.size),
+                        job.started.elapsed().as_secs()
+                    ),
+                );
+            });
+            ui.add(ProgressBar::new(fraction).fill(PURPLE).desired_height(10.));
+        } else {
+            ui.horizontal_wrapped(|ui| {
+                let enabled = network && !maintenance.checking;
+                if ui.add_enabled(enabled, Button::new("Check now")).clicked() {
+                    maintenance.check(ui.ctx(), port);
+                }
+                if let Some(upd) = &maintenance.update {
+                    let label = format!("Download {} installer", upd.tag);
+                    if ui.add_enabled(enabled, Button::new(label)).clicked() {
+                        maintenance.download(ui.ctx(), port);
+                    }
+                }
+                if let Some(path) = &maintenance.installer {
+                    if ui.button("Show installer").clicked() {
+                        show_folder(path.parent().unwrap());
+                    }
+                }
+            });
+            if !maintenance.info.is_empty() {
+                ui.colored_label(WHITE, &maintenance.info);
+            }
+        }
+        ui.hyperlink_to(
+            "View releases on GitHub",
+            "https://github.com/horvickk/DeltaTorX/releases/latest",
+        );
+        help(ui, "Only installers matching the published size and SHA-256 are saved. Installation always requires your action.");
+    }
+
     fn preferences(&mut self, ui: &mut Ui, w: f32, h: f32, s: &Snapshot) {
         let p = ui.painter().clone();
         let online = s.phase == Phase::Online;
@@ -698,12 +775,16 @@ impl App {
         }
         let area = rect(30., 148., w - 60., h - 273.);
         ui.scope_builder(UiBuilder::new().max_rect(area),|ui|{
-            ui.set_clip_rect(area);
+            ui.set_clip_rect(area.expand2(vec2(3., 0.)));
             ui.spacing_mut().item_spacing=vec2(10.,10.);
             ui.spacing_mut().interact_size.y=26.;
             ui.spacing_mut().button_padding=vec2(10.,6.);
             ui.style_mut().override_font_id=Some(FontId::proportional(15.));
             ui.visuals_mut().selection.bg_fill=C::from_rgb(77,59,135);
+            if self.page == 7 {
+                self.directory.show(ui, &mut self.draft, &root, (idle || online) && !self.preview, port);
+                return;
+            }
             ScrollArea::vertical().id_salt(("settings",self.page)).auto_shrink([false,false]).show(ui,|ui|{
                 ui.set_width(area.width()-16.);
                 if !idle && self.page<5 { help(ui,"Only exit preferences apply immediately. Other changes take effect after reconnecting."); }
@@ -732,12 +813,12 @@ impl App {
                             help(right,"Start one transport first. Allow at most two at a time and reduce background polling.");
                             right.checkbox(&mut self.draft.memory,"Remember working bridges");
                             right.checkbox(&mut self.draft.recovery,"Retry after connection failure");
-                            right.checkbox(&mut self.draft.tray,"Minimize to system tray");
                             right.checkbox(&mut self.draft.startup,"Launch at Windows sign-in");
+                            right.add_enabled(self.draft.startup, Checkbox::new(&mut self.draft.tray,"Start in tray at Windows sign-in"));
                             right.checkbox(&mut self.draft.kill_switch,"Kill Switch  ·  Full tunnel only");
                             help(right,"Block direct traffic during a session and recovery. Disconnect or quit to restore access.");
                             if cfg!(windows) && !self.preview && !self.tray_available(){
-                                right.colored_label(GOLD,"Tray unavailable. Minimize will use the taskbar.");
+                                right.colored_label(GOLD,"Tray unavailable. The app will start on the taskbar.");
                             }
                         });
                     }
@@ -852,26 +933,7 @@ impl App {
                             ui.monospace(l);
                         }
                     }
-                    7=>self.directory.show(ui,&mut self.draft,&root,(idle||online)&&!self.preview,port),
-                    _=>{
-                        section(ui,"Application updates");
-                        help(ui,&format!("Installed version   ·   {VERSION}   ·   Windows x64"));
-                        ui.checkbox(&mut self.draft.updates,"Check GitHub for updates daily");
-                        help(ui,"Update checks run through the local proxy when connected. When offline the check contacts GitHub directly.");
-                        ui.horizontal_wrapped(|ui|{
-                            if ui.add_enabled(!self.maintenance.checking && (idle||online),Button::new("Check now")).clicked(){self.maintenance.check(ui.ctx(),port);}
-                            if let Some(upd)=&self.maintenance.update{
-                                let label=format!("Download {} installer",upd.tag);
-                                if ui.add_enabled(!self.maintenance.downloading && (idle||online),Button::new(label)).clicked(){self.maintenance.download(ui.ctx(),port);}
-                            }
-                            if let Some(path)=&self.maintenance.installer{
-                                if ui.button("Show installer").clicked(){show_folder(path.parent().unwrap());}
-                            }
-                        });
-                        ui.colored_label(MINT,&self.maintenance.info);
-                        ui.hyperlink_to("View releases on GitHub","https://github.com/horvickk/DeltaTorX/releases/latest");
-                        help(ui,"The downloaded installer is checked against the GitHub SHA-256 digest. Installation always requires your action.");
-                    }
+                    _=>self.updates(ui,idle||online,port),
                 }
             });
         });
@@ -944,13 +1006,13 @@ fn caption(ui: &mut Ui, text: &str) {
 fn help(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(14.).color(MUTED));
 }
-fn edit_line(ui: &mut Ui, s: &mut String, hint: &str) {
+fn edit_line(ui: &mut Ui, s: &mut String, hint: &str) -> Response {
     ui.add(
         TextEdit::singleline(s)
             .desired_width(f32::INFINITY)
             .margin(Margin::symmetric(10, 8))
             .hint_text(hint),
-    );
+    )
 }
 fn multiline(ui: &mut Ui, s: &mut String, hint: &str, rows: usize) {
     ui.add(
@@ -1041,7 +1103,7 @@ impl eframe::App for App {
         };
         #[cfg(windows)]
         if let Some(tray) = &mut self.tray {
-            if tray.tick(self.cfg.tray, status) {
+            if tray.tick(status) {
                 let _ = self.tx.send(Command::Stop);
                 ctx.request_repaint_after(Duration::from_millis(300));
             }
@@ -1101,6 +1163,9 @@ impl eframe::App for App {
                     self.home(ui, w, h, &s);
                 }
             });
+        if !self.settings || self.page != 7 {
+            self.directory.stop();
+        }
         if let Some(start) = self.idle_test {
             if start.elapsed() >= Duration::from_secs(8) {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
@@ -1110,7 +1175,7 @@ impl eframe::App for App {
         }
         if self.preview {
             self.frame += 1;
-            if matches!(self.frame, 4 | 10 | 16) {
+            if matches!(self.frame, 4 | 10 | 16 | 22) {
                 ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
             }
             if let Some(img) = ctx.input(|i| {
@@ -1126,6 +1191,8 @@ impl eframe::App for App {
                     .collect::<Vec<_>>();
                 let output = if self.map.open {
                     "circuit.png"
+                } else if self.settings && self.page == 7 {
+                    "vpn-gate.png"
                 } else if self.settings {
                     "preferences.png"
                 } else {
@@ -1141,9 +1208,13 @@ impl eframe::App for App {
                 .unwrap();
                 if self.map.open {
                     ctx.send_viewport_cmd(ViewportCommand::Close);
+                } else if self.settings && self.page == 0 {
+                    self.page = 7;
+                    self.frame = 12;
+                    self.directory.preview(&mut self.draft);
                 } else if self.settings {
                     self.settings = false;
-                    self.frame = 12;
+                    self.frame = 18;
                     self.map.open = true;
                     // Isolated UI preview only. Never populate a real session with sample relays.
                     use deltatorx_core::{Circuit, Hop};
@@ -1176,7 +1247,9 @@ impl eframe::App for App {
         } else {
             // The window sleeps between events when offline.
             let delay = match s.phase {
-                Phase::Connecting => Some(if self.cfg.economy { 220 } else { 100 }),
+                // The visible home ring requests its own frames. Other pages
+                // only need occasional connection status updates.
+                Phase::Connecting => Some(250),
                 Phase::Stopping => Some(180),
                 Phase::Blocked => Some(1000),
                 Phase::Online => Some(if s.measuring {
@@ -1197,6 +1270,50 @@ impl eframe::App for App {
             }) {
                 ctx.request_repaint_after(Duration::from_millis(120));
             }
+        }
+    }
+}
+
+#[test]
+fn connecting_ring_requests_frames_only_while_visible() {
+    use eframe::App as _;
+    let ctx = Context::default();
+    let (tx, _) = std::sync::mpsc::channel();
+    let settings = Profile {
+        updates: false,
+        bridge_updates: false,
+        ..Default::default()
+    };
+    let mut app = App::new(
+        &eframe::CreationContext::_new_kittest(ctx.clone()),
+        settings,
+        std::env::temp_dir().join("DeltaTorX animation test/settings.json"),
+        tx,
+        Default::default(),
+        false,
+        true,
+    );
+    app.shared.lock().unwrap().phase = Phase::Connecting;
+    for economy in [true, false] {
+        app.cfg.economy = economy;
+        for minimized in [false, true] {
+            let mut delay = Duration::MAX;
+            for _ in 0..5 {
+                let mut input = RawInput {
+                    screen_rect: Some(rect(0., 0., 850., 614.)),
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&ViewportId::ROOT)
+                    .unwrap()
+                    .minimized = Some(minimized);
+                let frame = ctx.run(input, |ctx| {
+                    app.update(ctx, &mut eframe::Frame::_new_kittest())
+                });
+                delay = frame.viewport_output[&ViewportId::ROOT].repaint_delay;
+            }
+            assert_eq!(delay.is_zero(), !minimized);
         }
     }
 }

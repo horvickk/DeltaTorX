@@ -7,15 +7,15 @@ lists, downloads and Tor state. Opening a second copy brings the existing window
 
 ## Windows controls
 
-Minimize to send the window to the system tray. Click the icon to reopen it.
-Right-click for **Open DeltaTorX**, **Disconnect** or **Quit**. Closing the
-window with X quits the client. If the tray is unavailable, the window stays
-accessible from the taskbar.
+The minimize button and taskbar keep the window on the taskbar. To hide it,
+right-click the tray icon and choose **Hide to tray**. Click the icon to reopen
+the window. The tray menu also offers **Open DeltaTorX**, **Disconnect** and
+**Quit**. Closing the window with X quits the client.
 
 **Settings → General → Launch at Windows sign-in** is optional. It starts
 the interface for the current user without connecting or requesting elevation.
-With **Minimize to system tray** on, sign-in starts it in the tray. After
-moving a portable copy, enable the option again from its new folder.
+**Start in tray at Windows sign-in** controls just this automatic launch.
+After moving a portable copy, enable sign-in launch again from its new folder.
 
 ## Connecting
 
@@ -74,7 +74,8 @@ counters include Tor protocol traffic.
   Existing streams can continue on their original circuits. Reconnect for
   other route changes.
 - **VPN Gate** lets you add one SSTP hop after Tor. Search by country, code
-  or hostname. Choose a server, save and reconnect. **Tor only** removes it.
+  or hostname. Choose a server, save and reconnect. **Deselect** removes the
+  selected server without leaving settings. **Tor only** clears either relay.
   Alternatively, enter an unauthenticated SOCKS5 relay as host:port. The two
   options are mutually exclusive. If SSTP fails, the app does not silently
   switch you to another server or send your traffic over a shorter route.
@@ -82,7 +83,8 @@ counters include Tor protocol traffic.
   second can start after seven seconds. No more than two Tor candidates run at
   once. With economy off, Automatic starts all selected candidates immediately.
   The client stops the other candidates once the first circuit is ready.
-  Economy also lowers the refresh rate and requests a low-power GPU at startup.
+  Economy reduces background polling and requests a low-power GPU at startup.
+  The connection ring animates at the display refresh rate while visible.
 - **Bridges** lets you select automatic transports and paste multiple custom
   bridge lines. Combined mixes bundled or cached lists. Fresh uses the 72-hour
   snapshots. DNSTT uses the bundled HTTPS resolver profiles. With memory enabled,
@@ -105,9 +107,11 @@ counters include Tor protocol traffic.
 - **Activity** retains up to 128 status events for the current session in memory.
   Recording and automatic recovery are optional.
 - **Updates** checks GitHub daily by default. You can check manually and
-  download an installer. DeltaTorX checks its SHA-256 digest against the GitHub
-  release metadata. Close the app before launching the installer yourself.
-  Windows executables are currently unsigned.
+  download an installer. The progress bar shows download and SHA-256 verification
+  separately. You can cancel either stage. After 30 seconds without download
+  progress, retry with the download button. The app checks the published size
+  and SHA-256 before saving the installer. Choose **Show installer**, close
+  the app and run the installer yourself. Windows executables are unsigned.
 
 ## VPN Gate and circuit map
 
@@ -117,6 +121,14 @@ the official VPN Gate directory as fallback. The last valid list is saved
 locally. A listed endpoint may be offline or may not support SSTP.
 The directory downloads directly while offline and through the selected
 proxy while connected.
+
+**Ping all** measures TCP connection time to every server in the directory,
+including rows hidden by search. The list shows milliseconds or a failure
+and sorts the fastest responses first when the batch finishes. **Stop ping**
+or leave the tab to stop scheduling checks. A TCP response does not confirm
+SSTP support or measure throughput. While disconnected, checks are direct
+and servers see your IP address. While connected, the local proxy handles
+the hostname and connection according to your routing rules.
 
 The optional gate.exe transport connects to the selected opengw.net
 hostname through Tor with certificate verification. It negotiates SSTP
@@ -155,8 +167,8 @@ Inno Setup 6. Run these commands in PowerShell from Desktop.
     ./tools/stage.ps1
     $env:DELTATORX_TEST_ENGINES = (Resolve-Path dist/DeltaTorX/engines).Path
     cargo test --workspace --locked --release
-    ./tools/package.ps1 -Version 1.3.0
-    ./tools/smoke.ps1 -Version 1.3.0
+    ./tools/package.ps1 -Version 1.4.0
+    ./tools/smoke.ps1 -Version 1.4.0
 
 The package includes third-party notices and source for the standalone sing-box
 routing executable. The build verifies the pinned Tor and sing-box archives and

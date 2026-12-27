@@ -11,16 +11,21 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "installer.rs"]
+mod installer;
+pub use installer::{Stage, Transfer};
+
 const LATEST: &str = "https://api.github.com/repos/horvickk/DeltaTorX/releases/latest";
 const RELEASES: &str = "https://github.com/horvickk/DeltaTorX/releases/download/";
 const COLLECTOR: &str =
     "https://raw.githubusercontent.com/center2055/OnionHop-Bridges-Collector/main/bridge/";
 const DAY: Duration = Duration::from_secs(86400);
 
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Update {
     pub tag: String,
     digest: String,
+    size: u64,
 }
 fn version(tag: &str) -> Option<[u32; 3]> {
     let parts = tag
@@ -51,16 +56,23 @@ fn parse(bytes: &[u8], current: &str) -> io::Result<Option<Update>> {
         return Ok(None);
     }
     let name = format!("deltatorx-{tag}-windows-x64-setup.exe");
-    let sha = release["assets"]
+    let asset = release["assets"]
         .as_array()
         .and_then(|a| a.iter().find(|item| item["name"] == name))
-        .and_then(|item| item["digest"].as_str())
+        .ok_or_else(|| message("Windows installer not available yet."))?;
+    let size = asset["size"]
+        .as_u64()
+        .filter(|n| (1..=installer::LIMIT).contains(n))
+        .ok_or_else(|| message("Invalid Windows installer size."))?;
+    let sha = asset["digest"]
+        .as_str()
         .and_then(|d| d.strip_prefix("sha256:"))
         .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
         .ok_or_else(|| message("A verified Windows installer is not available yet."))?;
     Ok(Some(Update {
         tag: tag.into(),
         digest: sha.to_ascii_lowercase(),
+        size,
     }))
 }
 
@@ -165,61 +177,9 @@ fn bridges(root: &Path, port: Option<u16>) -> io::Result<String> {
     ))
 }
 
-#[cfg(windows)]
-fn download(update: &Update, root: &Path, port: Option<u16>) -> io::Result<PathBuf> {
-    use std::os::windows::process::CommandExt;
-    let tag = &update.tag;
-    let name = format!("deltatorx-{tag}-windows-x64-setup.exe");
-    let target = root.join(&name);
-    let temp = target.with_extension("part");
-    let outcome = request(port)?
-        .args([
-            "--location",
-            "--proto-redir",
-            "=https",
-            "--max-time",
-            "240",
-            "--max-filesize",
-            "167772160",
-            "--output",
-        ])
-        .arg(&temp)
-        .arg(format!("{RELEASES}{tag}/{name}"))
-        .status()?;
-    let util =
-        PathBuf::from(std::env::var_os("SystemRoot").ok_or_else(|| message("No system folder."))?)
-            .join("System32/certutil.exe");
-    let hash = std::process::Command::new(util)
-        .creation_flags(0x08000000)
-        .arg("-hashfile")
-        .arg(&temp)
-        .arg("SHA256")
-        .output()?;
-    if !outcome.success()
-        || !hash.status.success()
-        || !String::from_utf8_lossy(&hash.stdout).lines().any(|l| {
-            l.trim()
-                .replace(' ', "")
-                .eq_ignore_ascii_case(&update.digest)
-        })
-    {
-        let _ = fs::remove_file(temp);
-        return Err(message(
-            "Installer download or SHA-256 verification failed.",
-        ));
-    }
-    fs::rename(temp, &target)?;
-    Ok(target)
-}
-#[cfg(not(windows))]
-fn download(_: &Update, _: &Path, _: Option<u16>) -> io::Result<PathBuf> {
-    Err(message("Windows installer only."))
-}
-
 enum Event {
     Release(io::Result<Option<Update>>),
     Bridges(io::Result<String>),
-    Download(io::Result<PathBuf>),
 }
 pub struct Maintenance {
     root: PathBuf,
@@ -231,7 +191,7 @@ pub struct Maintenance {
     pub installer: Option<PathBuf>,
     pub checking: bool,
     pub refreshing: bool,
-    pub downloading: bool,
+    pub transfer: Option<Transfer>,
     next: Instant,
     next_lists: Instant,
 }
@@ -251,7 +211,7 @@ impl Maintenance {
             installer: None,
             checking: false,
             refreshing: false,
-            downloading: false,
+            transfer: None,
             next: Instant::now(),
             next_lists: Instant::now(),
         }
@@ -264,7 +224,7 @@ impl Maintenance {
         });
     }
     pub fn check(&mut self, ctx: &Context, port: Option<u16>) {
-        if self.checking {
+        if self.checking || self.transfer.is_some() {
             return;
         }
         self.checking = true;
@@ -289,18 +249,34 @@ impl Maintenance {
         self.spawn(ctx, move |root| Event::Bridges(bridges(root, port)));
     }
     pub fn download(&mut self, ctx: &Context, port: Option<u16>) {
-        if self.downloading {
+        if self.checking || self.transfer.is_some() {
             return;
         }
         if let Some(update) = self.update.clone() {
-            self.downloading = true;
-            self.info = "Downloading and checking SHA-256…".into();
-            self.spawn(ctx, move |root| {
-                Event::Download(download(&update, root, port))
-            });
+            self.installer = None;
+            self.info.clear();
+            match Transfer::start(update, self.root.clone(), port) {
+                Ok(job) => self.transfer = Some(job),
+                Err(e) => self.info = e.to_string(),
+            }
+            ctx.request_repaint();
         }
     }
     pub fn poll(&mut self, ctx: &Context, cfg: &Profile, online: bool, idle: bool, port: u16) {
+        if let Some(job) = &mut self.transfer {
+            if let Some(result) = job.poll() {
+                self.transfer = None;
+                self.info = match result {
+                    Ok(path) => {
+                        self.installer = Some(path);
+                        "SHA-256 verified. Close the app before installing.".into()
+                    }
+                    Err(e) => e.to_string(),
+                };
+            } else {
+                ctx.request_repaint_after(Duration::from_millis(150));
+            }
+        }
         while let Ok(evt) = self.rx.try_recv() {
             match evt {
                 Event::Release(r) => {
@@ -308,6 +284,9 @@ impl Maintenance {
                     self.info = match r {
                         Err(e) => e.to_string(),
                         Ok(x) => {
+                            if self.update != x {
+                                self.installer = None;
+                            }
                             self.update = x;
                             if let Some(v) = &self.update {
                                 format!("{} available", v.tag)
@@ -320,16 +299,6 @@ impl Maintenance {
                 Event::Bridges(r) => {
                     self.refreshing = false;
                     self.lists = r.unwrap_or_else(|e| e.to_string())
-                }
-                Event::Download(r) => {
-                    self.downloading = false;
-                    self.info = match r {
-                        Ok(p) => {
-                            self.installer = Some(p);
-                            "Verified. Close the app before installing.".into()
-                        }
-                        Err(e) => e.to_string(),
-                    }
                 }
             }
         }
@@ -353,10 +322,15 @@ impl Maintenance {
 
 #[test]
 fn check_release_architecture_digest_and_order() {
-    let mut data = serde_json::json!({"tag_name":"v1.10.1","assets":[{"name":"app.apk"},{"name":"deltatorx-v1.10.1-windows-x64-setup.exe","digest":format!("sha256:{}","d".repeat(64))}]});
+    let mut data = serde_json::json!({"tag_name":"v1.10.1","assets":[{"name":"app.apk"},{"name":"deltatorx-v1.10.1-windows-x64-setup.exe","size":1024,"digest":format!("sha256:{}","d".repeat(64))}]});
     let raw = serde_json::to_vec(&data).unwrap();
     assert!(parse(&raw, "1.9.9").unwrap().is_some());
     assert!(parse(&raw, "1.10.1").unwrap().is_none());
+    for invalid in [0, installer::LIMIT + 1] {
+        data["assets"][1]["size"] = invalid.into();
+        assert!(parse(&serde_json::to_vec(&data).unwrap(), "1.9.9").is_err());
+    }
+    data["assets"][1]["size"] = 1024.into();
     data["assets"][1]["digest"] = "bad".into();
     assert!(parse(&serde_json::to_vec(&data).unwrap(), "1.9.9").is_err());
     data["draft"] = true.into();

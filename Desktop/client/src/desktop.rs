@@ -16,7 +16,6 @@ use windows_sys::Win32::{
 
 const EVENT: u32 = WM_APP + 531;
 const HIDE: u32 = EVENT + 1;
-static ENABLED: AtomicBool = AtomicBool::new(false);
 static REGISTERED: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
 static RESTART: AtomicU32 = AtomicU32::new(0);
@@ -143,20 +142,14 @@ unsafe extern "system" fn events(
         let added = notify(hwnd, NIM_ADD, "DeltaTorX");
         REGISTERED.store(added, Ordering::Relaxed);
         if !added {
-            ENABLED.store(false, Ordering::Relaxed);
             restore(hwnd)
         }
         return 0;
     }
     match msg {
-        WM_SYSCOMMAND if wp & 0xfff0 == SC_MINIMIZE as usize && ENABLED.load(Ordering::Relaxed) => {
-            ShowWindow(hwnd, SW_HIDE);
-            return 0;
-        }
-        WM_SIZE if wp == SIZE_MINIMIZED as usize && ENABLED.load(Ordering::Relaxed) => {
-            PostMessageW(hwnd, HIDE, 0, 0);
-        }
-        HIDE if ENABLED.load(Ordering::Relaxed) => {
+        // Leave SC_MINIMIZE and SIZE_MINIMIZED to Windows. Only explicit
+        // tray actions and an opted-in sign-in launch may hide the window.
+        HIDE if REGISTERED.load(Ordering::Relaxed) => {
             ShowWindow(hwnd, SW_HIDE);
             return 0;
         }
@@ -170,6 +163,7 @@ unsafe extern "system" fn events(
                         return 0;
                     }
                     AppendMenuW(menu, MF_STRING, 1, wide("Open DeltaTorX").as_ptr());
+                    AppendMenuW(menu, MF_STRING, 4, wide("Hide to tray").as_ptr());
                     AppendMenuW(menu, MF_STRING, 2, wide("Disconnect").as_ptr());
                     AppendMenuW(menu, MF_SEPARATOR, 0, null());
                     AppendMenuW(menu, MF_STRING, 3, wide("Quit").as_ptr());
@@ -189,6 +183,9 @@ unsafe extern "system" fn events(
                     PostMessageW(hwnd, WM_NULL, 0, 0);
                     match item {
                         1 => restore(hwnd),
+                        4 => {
+                            PostMessageW(hwnd, HIDE, 0, 0);
+                        }
                         2 => {
                             STOP.store(true, Ordering::Release);
                             restore(hwnd);
@@ -218,7 +215,7 @@ pub struct Tray {
     start_hidden: bool,
 }
 impl Tray {
-    pub fn new(cc: &eframe::CreationContext<'_>, enabled: bool) -> Option<Self> {
+    pub fn new(cc: &eframe::CreationContext<'_>, startup_tray: bool) -> Option<Self> {
         let RawWindowHandle::Win32(handle) = cc.window_handle().ok()?.as_raw() else {
             return None;
         };
@@ -238,23 +235,21 @@ impl Tray {
             }
         }
         REGISTERED.store(true, Ordering::Relaxed);
-        ENABLED.store(enabled, Ordering::Relaxed);
         Some(Self {
             window,
             last: String::new(),
-            start_hidden: enabled && std::env::args().nth(1).as_deref() == Some("--startup"),
+            start_hidden: startup_tray && std::env::args().nth(1).as_deref() == Some("--startup"),
         })
     }
-    pub fn tick(&mut self, enabled: bool, status: &str) -> bool {
+    pub fn visible(&self) -> bool {
+        unsafe { IsWindowVisible(self.window as HWND) != 0 && IsIconic(self.window as HWND) == 0 }
+    }
+    pub fn tick(&mut self, status: &str) -> bool {
         let hwnd = self.window as HWND;
         if !REGISTERED.load(Ordering::Relaxed) {
             let added = unsafe { notify(hwnd, NIM_ADD, "DeltaTorX") };
             REGISTERED.store(added, Ordering::Relaxed);
         }
-        ENABLED.store(
-            enabled && REGISTERED.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
         if status != self.last {
             self.last = status.to_string();
             unsafe {
@@ -319,15 +314,22 @@ fn tray_minimize_and_restore() {
         assert!(!hwnd.is_null());
         assert_ne!(SetWindowSubclass(hwnd, Some(events), 1, 0), 0);
         let icon = notify(hwnd, NIM_ADD, "DeltaTorX test");
-        ENABLED.store(true, Ordering::Relaxed);
+        REGISTERED.store(true, Ordering::Relaxed);
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         assert_ne!(IsWindowVisible(hwnd), 0);
         SendMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
+        assert_ne!(IsWindowVisible(hwnd), 0);
+        assert_ne!(IsIconic(hwnd), 0);
+        let mut msg = zeroed();
+        assert_eq!(PeekMessageW(&mut msg, hwnd, HIDE, HIDE, PM_REMOVE), 0);
+        restore(hwnd);
+        assert_eq!(IsIconic(hwnd), 0);
+        SendMessageW(hwnd, HIDE, 0, 0);
         assert_eq!(IsWindowVisible(hwnd), 0);
         SendMessageW(hwnd, EVENT, 1, WM_LBUTTONUP as isize);
         assert_ne!(IsWindowVisible(hwnd), 0);
         DestroyWindow(hwnd);
-        ENABLED.store(false, Ordering::Relaxed);
+        REGISTERED.store(false, Ordering::Relaxed);
         println!("Tray minimize and restore passed. Shell accepted icon: {icon}");
     }
 }
