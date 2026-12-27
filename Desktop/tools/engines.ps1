@@ -60,7 +60,7 @@ try {
     if ($LASTEXITCODE) { throw 'Cannot download pinned SSTP modules' }
     python prepare.py
     if ($LASTEXITCODE) { throw 'Cannot adapt the SSTP I/O' }
-    go test -mod=vendor -timeout 60s -v .
+    go test -mod=vendor -timeout 60s -v . github.com/xen0bit/veepin/internal/ppp
     if ($LASTEXITCODE) { throw 'SSTP loopback test failed' }
     go build -mod=vendor -trimpath -ldflags="-s -w" -o ../vendor/gate.exe .
     if ($LASTEXITCODE) { throw 'Cannot build gate.exe' }

@@ -164,8 +164,10 @@ uses fixed versions of DNSTT and the geographic rule sets.
 
 The optional SSTP adapter lives under gate/. The build uses go.sum,
 prepares a private vendor tree, adapts the socket and packet device interfaces
-of the pinned MIT-licensed veepin client and runs a loopback TLS/PPP echo
-test. The in-memory IP stack uses wireguard-go's netstack package.
+of the pinned MIT-licensed veepin client, and filters duplicate SoftEther
+challenges on the ordered SSTP connection. Tests cover a delayed challenge
+and a loopback TLS/PPP echo. The in-memory IP stack uses wireguard-go's
+netstack package.
 The offline map grid derives from Natural Earth 1:110m country polygons
 at revision ca96624a56bd078437bca8184e78163e5039ad19.
 

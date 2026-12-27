@@ -61,10 +61,9 @@ jobs:
           $env:DELTATORX_TEST_ENGINES = (Resolve-Path 'dist/DeltaTorX/engines').Path
           cargo test --workspace --locked --release -- --nocapture
       - name: Check an isolated live Windows circuit
-        if: github.head_ref == 'windows-routing-130' || (github.event_name == 'workflow_dispatch' && inputs.live_check)
+        if: github.event_name == 'workflow_dispatch' && inputs.live_check
         run: |
           $env:DTX_LIVE = '1'
-          $env:DTX_LIVE_GATE = '2i6.opengw.net:443'
           $env:DELTATORX_TEST_ENGINES = (Resolve-Path 'dist/DeltaTorX/engines').Path
           cargo test --locked --release -p deltatorx-core public_route -- --ignored --nocapture
       - name: Render the native Windows UI
@@ -109,69 +108,9 @@ jobs:
           cache-dependency-path: Desktop/gate/go.sum
       - name: Check the SSTP adapter and its local PPP data path
         run: |
-          test -z "$(gofmt -l *.go)"
+          test -z "$(gofmt -l *.go testdata/*.go)"
           go mod download
           go mod verify
           python3 prepare.py
-          go test -mod=vendor -timeout 60s -v .
+          go test -mod=vendor -timeout 60s -v . github.com/xen0bit/veepin/internal/ppp
           git diff --exit-code -- go.mod go.sum
-  gate-interop:
-    if: github.head_ref == 'windows-routing-130'
-    runs-on: windows-2022
-    timeout-minutes: 8
-    defaults:
-      run:
-        shell: pwsh
-        working-directory: Desktop/gate
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v6
-        with:
-          go-version: '1.27.x'
-          cache-dependency-path: Desktop/gate/go.sum
-      - name: Validate SSTP with a public VPN Gate peer over the bundled Tor build
-        run: |
-          $ErrorActionPreference = 'Stop'
-          go mod download
-          if ($LASTEXITCODE) {throw 'modules'}
-          python prepare.py
-          if ($LASTEXITCODE) {throw 'device adaptation'}
-          # Print PPP control message types only, without any payloads.
-          $file = 'vendor/github.com/xen0bit/veepin/internal/ppp/session.go'
-          $src = Get-Content -Raw $file
-          $src = $src.Replace('protocol, payload, ok := decodeFrame(frame)', 'protocol, payload, ok := decodeFrame(frame); if ok && protocol!=ProtocolIP && len(payload)>0 {println("PPP input",protocol,payload[0])}')
-          $src = $src.Replace('if err := s.tr.SendPPP(', 'if len(payload)>0 {println("PPP output",protocol,payload[0])}; if err := s.tr.SendPPP(')
-          Set-Content -Encoding utf8 -Path $file -Value $src
-          go build -mod=vendor -o gate.exe .
-          if ($LASTEXITCODE) {throw 'gate build'}
-          $tor = 'tor-expert-bundle-windows-x86_64-16.0.4.tar.gz'
-          curl.exe -fsSL --retry 2 -o $tor "https://dist.torproject.org/torbrowser/16.0.4/$tor"
-          if ($LASTEXITCODE) {curl.exe -fsSL -o $tor "https://archive.torproject.org/tor-package-archive/torbrowser/16.0.4/$tor"}
-          if ((Get-FileHash $tor).Hash -ne 'a604c095282582fb7a466a47c945715f0ea148cbe8bbfe71a070970c702dbbd9') {throw 'Tor integrity'}
-          tar.exe -xf $tor
-          $torProcess = Start-Process -FilePath "$PWD/tor/tor.exe" -ArgumentList '--ClientOnly 1 --SocksPort 127.0.0.1:19070 --DataDirectory test-state' -PassThru -RedirectStandardOutput tor.log
-          try {
-            for ($n=0; $n -lt 100; $n++) {
-              if ($torProcess.HasExited) {throw 'Tor ended'}
-              if(Select-String -Quiet -Path tor.log -Pattern 'Bootstrapped 100%') {break}
-              Start-Sleep 1
-            }
-            if($n -ge 100){throw 'Tor timeout'}
-            $gate = Start-Process -FilePath "$PWD/gate.exe" -ArgumentList '2i6.opengw.net 443 19070 19071' -PassThru -RedirectStandardError stages.log
-            try {
-              for ($n=0; $n -lt 50; $n++) {
-                if ($gate.HasExited) {throw 'SSTP session closed'}
-                if (Get-NetTCPConnection -LocalPort 19071 -State Listen -ErrorAction SilentlyContinue) {break}
-                Start-Sleep 1
-              }
-              curl.exe --max-time 30 --fail --proxy socks5h://127.0.0.1:19071 --silent --show-error --output NUL --write-out 'SSTP through Tor HTTP %{http_code}' https://check.torproject.org/api/ip
-              if ($LASTEXITCODE) {throw 'HTTP over SSTP failed'}
-            } finally {
-              if(!$gate.HasExited){$gate.Kill();$gate.WaitForExit()}
-              Get-Content stages.log -Tail 36
-            }
-          } finally {
-            if(!$torProcess.HasExited){$torProcess.Kill()}
-          }

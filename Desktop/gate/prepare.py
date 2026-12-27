@@ -1,6 +1,7 @@
 """Add injectable I/O to the pinned SSTP implementation without modifying the Go module cache."""
 import json
 import pathlib
+import shutil
 import subprocess
 
 out = pathlib.Path("build").resolve()
@@ -55,6 +56,7 @@ adapt(veepin / "internal/ppp/session.go", [
         s.authChallenge = ac'''),
     ('fmt.Errorf("ppp: peer closed the link")', 'fmt.Errorf("ppp: peer closed the link at phase %d", s.phase)'),
 ])
+shutil.copyfile("testdata/repeat_test.go", veepin / "internal/ppp/repeat_test.go")
 # The loopback integration test uses the same device abstraction on the server.
 adapt(veepin / "sstp/server.go", [
     ('type ServerConfig struct {', 'type ServerConfig struct {\n    Device *Device'),
