@@ -94,6 +94,10 @@ pub struct Profile {
     pub exit: String,
     pub custom_bridge: String,
     pub chain: String,
+    pub gate: String,
+    pub kill_switch: bool,
+    pub tray: bool,
+    pub startup: bool,
     pub racers: Vec<Transport>,
     pub memory: bool,
     pub recovery: bool,
@@ -116,6 +120,10 @@ impl Default for Profile {
             exit: String::new(),
             custom_bridge: String::new(),
             chain: String::new(),
+            gate: String::new(),
+            kill_switch: false,
+            tray: true,
+            startup: false,
             racers: vec![Transport::Direct, Transport::Obfs4, Transport::Snowflake],
             memory: true,
             recovery: true,
@@ -161,7 +169,21 @@ impl Profile {
             ));
         }
         crate::route::processes(self)?;
-        crate::route::rules(self, "tor")?;
+        let rules = crate::route::rules(self, "tor")?;
+        if self.kill_switch
+            && self.mode == Mode::Tunnel
+            && (self.split != Split::Off || rules.iter().any(|rule| rule["outbound"] == "uplink"))
+        {
+            return Err(invalid(
+                "Kill Switch needs Full tunnel without app exclusions or bypass rules.",
+            ));
+        }
+        if !self.gate.is_empty() {
+            crate::gate::endpoint(&self.gate)?;
+            if !self.chain.trim().is_empty() {
+                return Err(invalid("Choose VPN Gate or a SOCKS5 relay, one at a time."));
+            }
+        }
         self.directives()?;
         self.relay()?;
         Ok(())
@@ -490,4 +512,22 @@ mod tests {
         )
         .is_err());
     }
+}
+
+#[test]
+fn protection_and_proxy_constraints() {
+    let mut p: Profile = serde_json::from_str(r#"{"mode":"Tunnel","port":9051}"#).unwrap();
+    assert!(!p.kill_switch && !p.startup && p.tray && p.gate.is_empty());
+    p.kill_switch = true;
+    p.routes = "bypass domain:example.org".into();
+    assert!(p.validate().is_err());
+    p.routes.clear();
+    p.split = Split::Only;
+    p.processes = "example.exe".into();
+    assert!(p.validate().is_err());
+    p.split = Split::Off;
+    p.gate = "vpn.opengw.net:443".into();
+    assert!(p.validate().is_ok());
+    p.chain = "proxy.test:1080".into();
+    assert!(p.validate().is_err());
 }

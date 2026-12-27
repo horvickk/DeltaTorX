@@ -82,7 +82,7 @@ fn request(port: Option<u16>) -> io::Result<std::process::Command> {
     }
     Ok(cmd)
 }
-fn fetch(url: &str, port: Option<u16>) -> io::Result<Vec<u8>> {
+pub(crate) fn fetch(url: &str, port: Option<u16>) -> io::Result<Vec<u8>> {
     let out = request(port)?
         .args(["--max-filesize", "2097152", "--max-time", "18", url])
         .output()?;
@@ -92,14 +92,14 @@ fn fetch(url: &str, port: Option<u16>) -> io::Result<Vec<u8>> {
     Ok(out.stdout)
 }
 
-fn cache(root: &Path, file: &str, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn cache(root: &Path, file: &str, bytes: &[u8]) -> io::Result<()> {
     fs::create_dir_all(root)?;
     let path = root.join(file);
     let temp = path.with_extension("part");
     fs::write(&temp, bytes)?;
     fs::rename(temp, path)
 }
-fn due(path: &Path) -> bool {
+pub(crate) fn due(path: &Path) -> bool {
     fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()

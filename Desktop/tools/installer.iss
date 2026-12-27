@@ -38,5 +38,18 @@ Source: "..\dist\DeltaTorX\*"; DestDir: "{app}"; Flags: ignoreversion recursesub
 Name: "{autoprograms}\DeltaTorX"; Filename: "{app}\DeltaTorX.exe"
 Name: "{autodesktop}\DeltaTorX"; Filename: "{app}\DeltaTorX.exe"; Tasks: desktopicon
 
+[Code]
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  Current: String;
+  Key: String;
+begin
+  Key := 'Software\Microsoft\Windows\CurrentVersion\Run';
+  if CurUninstallStep = usUninstall then
+    if RegQueryStringValue(HKCU, Key, 'DeltaTorX', Current) then
+      if CompareText(Current, '"' + ExpandConstant('{app}\DeltaTorX.exe') + '" --startup') = 0 then
+        RegDeleteValue(HKCU, Key, 'DeltaTorX');
+end;
+
 [Run]
 Filename: "{app}\DeltaTorX.exe"; Description: "{cm:LaunchProgram,DeltaTorX}"; Flags: nowait postinstall skipifsilent

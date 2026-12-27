@@ -12,6 +12,13 @@ tunnel. Full tunnel requests Windows permission for a separate helper and
 checks an HTTPS connection through the virtual adapter. Press Test to
 repeat the check. Economy mode limits automatic selection to two Tor clients.
 
+**Windows 1.3.0** adds VPN Gate SSTP after Tor, an offline circuit map, tray
+controls, optional sign-in launch and a session Kill Switch for Full tunnel.
+Tor recovery keeps the original routing helper. The Kill Switch and sign-in
+launch are opt-in. Disconnect or quit to release a blocked session.
+
+![Circuit map with sample relays](Desktop/screenshots/circuit.png)
+
 The [desktop guide](Desktop/README.md) covers bridge lists, split tunneling,
 routing presets, Tor settings, the SOCKS5 relay, automatic update checks and
 build instructions. The portable Rust core is tested on Windows and Linux.

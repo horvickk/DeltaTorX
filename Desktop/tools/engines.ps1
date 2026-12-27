@@ -52,3 +52,20 @@ go install -trimpath -ldflags="-s -w" www.bamsoftware.com/git/dnstt.git/dnstt-cl
 if ($LASTEXITCODE) { throw 'Cannot build pinned dnstt-client' }
 go version -m vendor/dnstt-client.exe | Set-Content vendor/docs/dnstt-dependencies.txt
 'www.bamsoftware.com/git/dnstt.git v1.20260501.0, CC0-1.0, https://www.bamsoftware.com/software/dnstt/' | Add-Content vendor/docs/dnstt-dependencies.txt
+
+# Unprivileged SSTP transport. No system VPN profile or second adapter.
+Push-Location gate
+try {
+    go mod download
+    if ($LASTEXITCODE) { throw 'Cannot download pinned SSTP modules' }
+    python prepare.py
+    if ($LASTEXITCODE) { throw 'Cannot adapt the SSTP I/O' }
+    go test -mod=vendor -timeout 60s -v . github.com/xen0bit/veepin/internal/ppp
+    if ($LASTEXITCODE) { throw 'SSTP loopback test failed' }
+    go build -mod=vendor -trimpath -ldflags="-s -w" -o ../vendor/gate.exe .
+    if ($LASTEXITCODE) { throw 'Cannot build gate.exe' }
+    Copy-Item build/gate-licenses.txt ../vendor/docs/
+    go version -m ../vendor/gate.exe | Set-Content ../vendor/docs/gate-dependencies.txt
+} finally {
+    Pop-Location
+}

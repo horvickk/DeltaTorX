@@ -9,6 +9,7 @@ function Test-Client([string]$Path) {
     if ((Get-Item $exe).VersionInfo.ProductVersion -ne $Version) { throw 'Incorrect package version' }
     foreach ($f in 'engines/tor/tor.exe','engines/tor/pluggable_transports/lyrebird.exe','engines/dnstt-client.exe',
              'engines/rules/geoip-ru.srs','engines/rules/geosite-category-ads-all.srs',
+             'engines/gate.exe','engines/docs/gate-licenses.txt','engines/docs/gate-dependencies.txt',
              'engines/data/geoip','engines/data/geoip6','engines/sing-box.exe',
              'engines/docs/sing-box-source.zip','Third-party.txt','LICENSE.txt') {
         if (!(Test-Path (Join-Path $Path $f))) { throw "Missing $f" }

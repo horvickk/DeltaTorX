@@ -14,6 +14,10 @@ with Path("dist/DeltaTorX/Third-party.txt").open("w", encoding="utf-8") as out:
           "https://github.com/SagerNet/sing-box/releases/tag/v1.14.11\n"
           "License and sources are in engines/LICENSE and engines/docs/sing-box-source.zip.\n",
           file=out)
+    print("gate.exe (SSTP transport over the local Tor listener)\n"
+          "Dependency versions and licenses are in engines/docs/gate-dependencies.txt and gate-licenses.txt.\n"
+          "Map data adapted from Natural Earth 1:110m. https://www.naturalearthdata.com/\n",
+          file=out)
     for package in metadata["packages"]:
         if not package["source"]:
             continue

@@ -45,7 +45,7 @@ pub fn run(cfg: &Profile) -> io::Result<Probe> {
     }
     parse(
         &result.stdout,
-        cfg.relay()?.is_some(),
+        cfg.relay()?.is_some() || !cfg.gate.is_empty(),
         start.elapsed().as_millis() as u64,
     )
 }
