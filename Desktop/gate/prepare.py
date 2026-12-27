@@ -40,8 +40,19 @@ type Config struct {
     ('atomic.Pointer[dataplane.TUN]', 'atomic.Pointer[Device]'),
     ('outboundLoop(tun *dataplane.TUN)', 'outboundLoop(tun *Device)'),
 ])
-# Include only a stage number in early disconnect errors, never PPP contents.
+# SoftEther repeats CHAP until it sees IPCP. On a slow, ordered SSTP stream,
+# a duplicate can arrive after Success. Sending a second response at that
+# point aborts IPCP. Remember the exact request, retaining verification and
+# still processing any new challenge. No passwords or frames in diagnostics.
 adapt(veepin / "internal/ppp/session.go", [
+    ('authChallenge, peerChallenge [mschap.ChallengeLen]byte', '''challengeID byte
+    haveChallenge bool
+    authChallenge, peerChallenge [mschap.ChallengeLen]byte'''),
+    ('s.authChallenge = ac', '''if s.haveChallenge && pkt.ID == s.challengeID && ac == s.authChallenge {
+            return
+        }
+        s.challengeID, s.haveChallenge = pkt.ID, true
+        s.authChallenge = ac'''),
     ('fmt.Errorf("ppp: peer closed the link")', 'fmt.Errorf("ppp: peer closed the link at phase %d", s.phase)'),
 ])
 # The loopback integration test uses the same device abstraction on the server.
