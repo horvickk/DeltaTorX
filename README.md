@@ -12,10 +12,10 @@ tunnel. Full tunnel requests Windows permission for a separate helper and
 checks an HTTPS connection through the virtual adapter. Press Test to
 repeat the check. Economy mode limits automatic selection to two Tor clients.
 
-**Windows 1.3.0** adds VPN Gate SSTP after Tor, an offline circuit map, tray
-controls, optional sign-in launch and a session Kill Switch for Full tunnel.
-Tor recovery keeps the original routing helper. The Kill Switch and sign-in
-launch are opt-in. Disconnect or quit to release a blocked session.
+**Windows 1.4.0** shows installer download and SHA-256 progress, adds
+**Ping all** and **Deselect** to VPN Gate, and keeps the connection ring
+moving smoothly in Economy mode. Minimize keeps the app on the taskbar.
+Use **Hide to tray** from the tray icon menu to hide it.
 
 ![Circuit map with sample relays](Desktop/screenshots/circuit.png)
 

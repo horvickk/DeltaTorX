@@ -7,15 +7,24 @@ use std::time::{Duration, Instant};
 /// Target DNS never uses the PC's resolver. A listening local socket is not a successful ping.
 pub fn ping(port: u16, relay: Option<(&str, u16)>) -> io::Result<u64> {
     let start = Instant::now();
-    let local = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let mut pipe = TcpStream::connect_timeout(&local, Duration::from_secs(2))?;
-    pipe.set_read_timeout(Some(Duration::from_secs(8)))?;
-    pipe.set_write_timeout(Some(Duration::from_secs(3)))?;
+    let mut pipe = local_proxy(port)?;
     if let Some((host, port)) = relay {
         connect(&mut pipe, host, port)?;
     }
     connect(&mut pipe, "1.1.1.1", 443)?;
     Ok(start.elapsed().as_millis() as u64)
+}
+
+fn local_proxy(port: u16) -> io::Result<TcpStream> {
+    let local = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    let pipe = TcpStream::connect_timeout(&local, Duration::from_secs(2))?;
+    pipe.set_read_timeout(Some(Duration::from_secs(8)))?;
+    pipe.set_write_timeout(Some(Duration::from_secs(3)))?;
+    Ok(pipe)
+}
+
+pub(crate) fn connect_via_proxy(proxy: u16, host: &str, port: u16) -> io::Result<()> {
+    connect(&mut local_proxy(proxy)?, host, port)
 }
 
 fn connect(stream: &mut (impl Read + Write), host: &str, port: u16) -> io::Result<()> {
