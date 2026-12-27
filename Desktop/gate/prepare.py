@@ -7,7 +7,6 @@ out = pathlib.Path("build").resolve()
 out.mkdir(exist_ok=True)
 
 
-
 def module(name):
     data = subprocess.check_output(["go", "list", "-mod=readonly", "-m", "-json", name])
     return pathlib.Path(json.loads(data)["Dir"])
@@ -40,6 +39,10 @@ type Config struct {
     ('dataplane.OpenTUN(cfg.TUNName)', 'cfg.Device(s.assignedIP, s.dns)'),
     ('atomic.Pointer[dataplane.TUN]', 'atomic.Pointer[Device]'),
     ('outboundLoop(tun *dataplane.TUN)', 'outboundLoop(tun *Device)'),
+])
+# Include only a stage number in early disconnect errors, never PPP contents.
+adapt(veepin / "internal/ppp/session.go", [
+    ('fmt.Errorf("ppp: peer closed the link")', 'fmt.Errorf("ppp: peer closed the link at phase %d", s.phase)'),
 ])
 # The loopback integration test uses the same device abstraction on the server.
 adapt(veepin / "sstp/server.go", [

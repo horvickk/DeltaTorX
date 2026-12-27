@@ -1203,7 +1203,7 @@ fn retry_keeps_one_worker_and_blocks_until_disconnect() {
     struct Fake {
         elevations: Arc<AtomicUsize>,
         listener: TcpListener,
-        held: Arc<Mutex<Option<(TcpStream,TcpListener)>>>,
+        held: Arc<Mutex<Option<(TcpStream, TcpListener)>>>,
     }
     impl Host for Fake {
         fn prepare(&self, _: &mut Process) {}
@@ -1220,7 +1220,7 @@ fn retry_keeps_one_worker_and_blocks_until_disconnect() {
             self.elevations.fetch_add(1, Ordering::SeqCst);
             let pipe = TcpStream::connect(self.listener.local_addr()?)?;
             pipe.set_nonblocking(true)?;
-            *self.held.lock().unwrap() = Some((self.listener.accept()?.0,claim(cfg.port)?));
+            *self.held.lock().unwrap() = Some((self.listener.accept()?.0, claim(cfg.port)?));
             Ok(Some(pipe))
         }
     }
@@ -1229,7 +1229,7 @@ fn retry_keeps_one_worker_and_blocks_until_disconnect() {
     let port = router.local_addr().unwrap().port();
     let peer = claim(0).unwrap();
     drop(router);
-    let held=Arc::new(Mutex::new(None));
+    let held = Arc::new(Mutex::new(None));
     let host = Fake {
         elevations: count.clone(),
         listener: peer,
@@ -1268,10 +1268,10 @@ fn retry_keeps_one_worker_and_blocks_until_disconnect() {
     drop(tx);
     task.join().unwrap();
     assert_eq!(state.lock().unwrap().phase, Phase::Idle);
-    let (mut socket,_listener)=held.lock().unwrap().take().unwrap();
+    let (mut socket, _listener) = held.lock().unwrap().take().unwrap();
     socket.set_read_timeout(Some(SECOND)).unwrap();
-    let mut signals=[0u8;2];
+    let mut signals = [0u8; 2];
     socket.read_exact(&mut signals).unwrap();
-    assert_eq!(signals,[2,1]);
+    assert_eq!(signals, [2, 1]);
     let _ = fs::remove_dir_all(root);
 }

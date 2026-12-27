@@ -17,7 +17,7 @@ use windows_sys::Win32::{
 const EVENT: u32 = WM_APP + 531;
 const HIDE: u32 = EVENT + 1;
 static ENABLED: AtomicBool = AtomicBool::new(false);
-static REGISTERED:AtomicBool=AtomicBool::new(false);
+static REGISTERED: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
 static RESTART: AtomicU32 = AtomicU32::new(0);
 
@@ -140,9 +140,9 @@ unsafe extern "system" fn events(
     _data: usize,
 ) -> LRESULT {
     if msg != 0 && msg == RESTART.load(Ordering::Relaxed) {
-        let added=notify(hwnd,NIM_ADD,"DeltaTorX");
-        REGISTERED.store(added,Ordering::Relaxed);
-        if !added{
+        let added = notify(hwnd, NIM_ADD, "DeltaTorX");
+        REGISTERED.store(added, Ordering::Relaxed);
+        if !added {
             ENABLED.store(false, Ordering::Relaxed);
             restore(hwnd)
         }
@@ -247,11 +247,14 @@ impl Tray {
     }
     pub fn tick(&mut self, enabled: bool, status: &str) -> bool {
         let hwnd = self.window as HWND;
-        if !REGISTERED.load(Ordering::Relaxed){
-           let added=unsafe{notify(hwnd,NIM_ADD,"DeltaTorX")};
-           REGISTERED.store(added,Ordering::Relaxed);
+        if !REGISTERED.load(Ordering::Relaxed) {
+            let added = unsafe { notify(hwnd, NIM_ADD, "DeltaTorX") };
+            REGISTERED.store(added, Ordering::Relaxed);
         }
-        ENABLED.store(enabled&&REGISTERED.load(Ordering::Relaxed), Ordering::Relaxed);
+        ENABLED.store(
+            enabled && REGISTERED.load(Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
         if status != self.last {
             self.last = status.to_string();
             unsafe {

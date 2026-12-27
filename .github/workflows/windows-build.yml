@@ -61,8 +61,7 @@ jobs:
           $env:DELTATORX_TEST_ENGINES = (Resolve-Path 'dist/DeltaTorX/engines').Path
           cargo test --workspace --locked --release -- --nocapture
       - name: Check an isolated live Windows circuit
-        if: github.head_ref == 'windows-routing-130' || (github.event_name == 'workflow_dispatch' && inputs.live_check)
-        continue-on-error: true
+        if: github.event_name == 'workflow_dispatch' && inputs.live_check
         run: |
           $env:DTX_LIVE = '1'
           $env:DELTATORX_TEST_ENGINES = (Resolve-Path 'dist/DeltaTorX/engines').Path
@@ -72,7 +71,7 @@ jobs:
         continue-on-error: true
         run: |
           $env:DTX_LIVE = '1'
-          $env:DTX_LIVE_GATE = 'public-vpn-100.opengw.net:443'
+          $env:DTX_LIVE_GATE = 'public-vpn-133.opengw.net:443'
           $env:DELTATORX_TEST_ENGINES = (Resolve-Path 'dist/DeltaTorX/engines').Path
           cargo test --locked --release -p deltatorx-core public_route -- --ignored --nocapture
       - name: Render the native Windows UI
