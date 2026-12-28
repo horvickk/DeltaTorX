@@ -12,10 +12,10 @@ tunnel. Full tunnel requests Windows permission for a separate helper and
 checks an HTTPS connection through the virtual adapter. Press Test to
 repeat the check. Economy mode limits automatic selection to two Tor clients.
 
-**Windows 1.4.0** shows installer download and SHA-256 progress, adds
-**Ping all** and **Deselect** to VPN Gate, and keeps the connection ring
-moving smoothly in Economy mode. Minimize keeps the app on the taskbar.
-Use **Hide to tray** from the tray icon menu to hide it.
+**Windows 1.4.1** shows **TCP PING** and **HTTPS** separately. Ordinary Tor
+connections use the same ping destination as Android. Minimize keeps the app
+on the taskbar. **X** hides the window in the tray and keeps the connection
+running. Right-click the tray icon and choose **Quit** to exit.
 
 ![Circuit map with sample relays](Desktop/screenshots/circuit.png)
 

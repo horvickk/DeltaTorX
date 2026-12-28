@@ -460,6 +460,8 @@ mod tests {
         let mut cfg: Profile =
             serde_json::from_str(r#"{"transport":"Auto","exit":"DE","port":9090}"#).unwrap();
         cfg.validate().unwrap();
+        assert_eq!(cfg.exit, "DE");
+        assert_eq!(cfg.port, 9090);
         assert!(cfg.memory && cfg.economy && cfg.updates);
         cfg.exit = "DE, nl".into();
         assert_eq!(cfg.countries().unwrap(), "{de},{nl}");

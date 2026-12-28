@@ -584,7 +584,7 @@ impl App {
             let cx = 30. + cell * i as f32;
             line(&p, pos2(cx, base + 22.), pos2(cx, base + 81.), 1., BORDER);
         }
-        let latency = if s.measuring {
+        let latency = if s.pinging {
             "Testing…".to_string()
         } else if let Some(ms) = s.ping_ms {
             format!("{ms} ms")
@@ -602,6 +602,14 @@ impl App {
             }
         );
         if online {
+            let https = if s.measuring {
+                "HTTPS …".to_string()
+            } else if let Some(ms) = s.https_ms {
+                format!("HTTPS {ms} ms")
+            } else {
+                "HTTPS N/A".to_string()
+            };
+            label(&p, 50. + cell * 2., base + 85., &https, 12., MUTED);
             if let Some(ip) = s.ip {
                 let country = s.country.as_deref().unwrap_or("Exit");
                 mid(&p, x, cy + 207., &format!("{country}   {ip}"), 12., MUTED);
@@ -620,7 +628,7 @@ impl App {
         for (i, (name, value)) in [
             ("DOWNLOADED", bytes(s.read)),
             ("UPLOADED", bytes(s.written)),
-            ("PING", latency),
+            ("TCP PING", latency),
             ("LOCAL PROXY", local.clone()),
         ]
         .into_iter()
@@ -655,7 +663,14 @@ impl App {
             );
         }
         let ping = rect(30. + cell * 3. - 73., base + 14., 60., 30.);
-        if button(ui, ping, "ping", "Test", online && !s.measuring, false) {
+        if button(
+            ui,
+            ping,
+            "ping",
+            "Test",
+            online && !s.measuring && !s.pinging,
+            false,
+        ) {
             let _ = self.tx.send(Command::Ping);
         }
         let copy = rect(card.right() - 70., base + 14., 57., 30.);
@@ -734,6 +749,16 @@ impl App {
             });
             if !maintenance.info.is_empty() {
                 ui.colored_label(WHITE, &maintenance.info);
+            }
+            if maintenance.installer.is_some() {
+                help(
+                    ui,
+                    if self.tray_available() {
+                        "Choose Show installer, then right-click the tray icon and select Quit before running setup."
+                    } else {
+                        "Choose Show installer and close DeltaTorX before running setup."
+                    },
+                );
             }
         }
         ui.hyperlink_to(
@@ -1252,7 +1277,7 @@ impl eframe::App for App {
                 Phase::Connecting => Some(250),
                 Phase::Stopping => Some(180),
                 Phase::Blocked => Some(1000),
-                Phase::Online => Some(if s.measuring {
+                Phase::Online => Some(if s.measuring || s.pinging {
                     200
                 } else if self.cfg.economy {
                     3000

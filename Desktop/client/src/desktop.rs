@@ -16,6 +16,7 @@ use windows_sys::Win32::{
 
 const EVENT: u32 = WM_APP + 531;
 const HIDE: u32 = EVENT + 1;
+const QUIT: u32 = EVENT + 2;
 static REGISTERED: AtomicBool = AtomicBool::new(false);
 static STOP: AtomicBool = AtomicBool::new(false);
 static RESTART: AtomicU32 = AtomicU32::new(0);
@@ -147,12 +148,15 @@ unsafe extern "system" fn events(
         return 0;
     }
     match msg {
-        // Leave SC_MINIMIZE and SIZE_MINIMIZED to Windows. Only explicit
-        // tray actions and an opted-in sign-in launch may hide the window.
-        HIDE if REGISTERED.load(Ordering::Relaxed) => {
+        // Let Windows handle minimize. Without a tray icon, closing must
+        // still exit so the user cannot be left with an inaccessible window.
+        WM_CLOSE | HIDE if REGISTERED.load(Ordering::Relaxed) => {
             ShowWindow(hwnd, SW_HIDE);
             return 0;
         }
+        // Deliver Quit to winit as a normal close without re-entering our
+        // WM_CLOSE handler. This lets the session worker restore networking.
+        QUIT => return DefSubclassProc(hwnd, WM_CLOSE, 0, 0),
         EVENT if wp == 1 => {
             match lp as u32 {
                 WM_LBUTTONUP | WM_LBUTTONDBLCLK => restore(hwnd),
@@ -163,7 +167,6 @@ unsafe extern "system" fn events(
                         return 0;
                     }
                     AppendMenuW(menu, MF_STRING, 1, wide("Open DeltaTorX").as_ptr());
-                    AppendMenuW(menu, MF_STRING, 4, wide("Hide to tray").as_ptr());
                     AppendMenuW(menu, MF_STRING, 2, wide("Disconnect").as_ptr());
                     AppendMenuW(menu, MF_SEPARATOR, 0, null());
                     AppendMenuW(menu, MF_STRING, 3, wide("Quit").as_ptr());
@@ -183,16 +186,13 @@ unsafe extern "system" fn events(
                     PostMessageW(hwnd, WM_NULL, 0, 0);
                     match item {
                         1 => restore(hwnd),
-                        4 => {
-                            PostMessageW(hwnd, HIDE, 0, 0);
-                        }
                         2 => {
                             STOP.store(true, Ordering::Release);
                             restore(hwnd);
                         }
                         3 => {
                             restore(hwnd);
-                            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+                            PostMessageW(hwnd, QUIT, 0, 0);
                         }
                         _ => {}
                     }
@@ -202,6 +202,7 @@ unsafe extern "system" fn events(
             return 0;
         }
         WM_NCDESTROY => {
+            REGISTERED.store(false, Ordering::Relaxed);
             notify(hwnd, NIM_DELETE, "");
             RemoveWindowSubclass(hwnd, Some(events), 1);
         }
@@ -291,7 +292,7 @@ fn startup_value_round_trip() {
 }
 
 #[test]
-fn tray_minimize_and_restore() {
+fn minimize_keeps_taskbar_close_hides_and_quit_exits() {
     if std::env::var("RUNNER_ENVIRONMENT").as_deref() != Ok("github-hosted") {
         return;
     }
@@ -324,12 +325,18 @@ fn tray_minimize_and_restore() {
         assert_eq!(PeekMessageW(&mut msg, hwnd, HIDE, HIDE, PM_REMOVE), 0);
         restore(hwnd);
         assert_eq!(IsIconic(hwnd), 0);
-        SendMessageW(hwnd, HIDE, 0, 0);
-        assert_eq!(IsWindowVisible(hwnd), 0);
-        SendMessageW(hwnd, EVENT, 1, WM_LBUTTONUP as isize);
-        assert_ne!(IsWindowVisible(hwnd), 0);
-        DestroyWindow(hwnd);
-        REGISTERED.store(false, Ordering::Relaxed);
-        println!("Tray minimize and restore passed. Shell accepted icon: {icon}");
+        for message in [WM_CLOSE, HIDE] {
+            SendMessageW(hwnd, message, 0, 0);
+            assert_ne!(IsWindow(hwnd), 0);
+            assert_eq!(IsWindowVisible(hwnd), 0);
+            SendMessageW(hwnd, EVENT, 1, WM_LBUTTONUP as isize);
+            assert_ne!(IsWindowVisible(hwnd), 0);
+        }
+        SendMessageW(hwnd, QUIT, 0, 0);
+        assert_eq!(IsWindow(hwnd), 0);
+        assert!(!REGISTERED.load(Ordering::Relaxed));
+        println!(
+            "Taskbar minimize, close to tray, restore and quit passed. Shell accepted icon: {icon}"
+        );
     }
 }
