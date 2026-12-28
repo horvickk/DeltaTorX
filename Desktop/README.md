@@ -198,7 +198,7 @@ at revision ca96624a56bd078437bca8184e78163e5039ad19.
 The portable session manager, transport profiles, Tor control client and
 routing rules live in the core crate. Windows integration is behind the Host
 trait. On Linux, run cargo test --locked -p deltatorx-core from Desktop.
-There is no Linux package yet.
+See the [Linux guide](linux/README.md) for the shared GUI and standalone CLI.
 
 The Windows workflow uses an isolated Wintun subnet on a disposable runner.
 It tests the helper lifetime, DNS, HTTP and the installed and portable copies.

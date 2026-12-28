@@ -1,18 +1,11 @@
 use super::*;
-use crate::maintenance::{cache, due, fetch};
+use deltatorx_core::downloads::{due, refresh, unpack, Listing, FILE};
 use deltatorx_core::gate::{latency, parse, Server};
 use std::{
     collections::HashMap,
-    io,
     path::Path,
     sync::mpsc::{self, Receiver},
 };
-
-const SOURCE: &str =
-    "https://raw.githubusercontent.com/the-Delta-Kronecker/Vpn-Gate/main/sstp_hosts.txt";
-const FALLBACK: &str = "https://www.vpngate.net/api/iphone/";
-const FILE: &str = "gate-directory.txt";
-type Listing = io::Result<(Vec<Server>, bool)>;
 
 // Keep at most eight requests in flight, even for the full 500-row directory.
 // Each batch has its own channel so late results cannot enter the next run.
@@ -60,27 +53,6 @@ pub(super) struct Directory {
     info: String,
     checked: Option<Instant>,
     pending: Option<Receiver<Listing>>,
-}
-fn unpack(body: &str) -> (Vec<Server>, bool) {
-    let csv = body.lines().take(6).any(|l| l.starts_with("#HostName,"));
-    (parse(body, csv), csv)
-}
-fn refresh(dir: &Path, port: Option<u16>) -> Listing {
-    for (url, csv) in [(SOURCE, false), (FALLBACK, true)] {
-        let Ok(body) = fetch(url, port) else { continue };
-        let Ok(data) = std::str::from_utf8(&body) else {
-            continue;
-        };
-        let list = parse(data, csv);
-        if list.is_empty() {
-            continue;
-        }
-        let _ = cache(dir, FILE, &body);
-        return Ok((list, csv));
-    }
-    Err(io::Error::other(
-        "Directory unavailable. Try again or keep the last saved list.",
-    ))
 }
 impl Directory {
     pub fn preview(&mut self, draft: &mut Profile) {

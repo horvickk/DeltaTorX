@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=DeltaTorX
+Comment=Manage the local Tor connection
+Exec=deltatorx
+Icon=network-vpn
+Terminal=false
+Categories=Network;Security;
+StartupWMClass=DeltaTorX

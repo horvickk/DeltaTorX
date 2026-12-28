@@ -14,36 +14,44 @@ pub fn choose(cfg: &Profile, kind: Transport, engines: &Path, root: &Path) -> St
     if files.is_empty() {
         return String::new();
     }
-    let mut lines = vec![];
+    // Retain each input once and rotate lightweight slices. Only the chosen
+    // lines are copied into the final Tor configuration.
+    let mut lines = Vec::with_capacity(20);
+    let memory;
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .subsec_nanos() as usize;
     if cfg.memory {
-        if let Ok(text) = fs::read_to_string(root.join("working.txt")) {
-            for l in text.lines().filter(|s| usable(s)).take(8) {
-                if files
-                    .iter()
-                    .any(|f| bridge_line(l).is_ok_and(|(t, _)| f.starts_with(t)))
-                {
-                    lines.push(l.to_owned())
+        memory = fs::read_to_string(root.join("working.txt")).unwrap_or_default();
+        for line in memory.lines().take(64) {
+            if bridge_line(line).is_ok_and(|(t, _)| files.iter().any(|f| f.starts_with(t)))
+                && !lines.contains(&line)
+            {
+                lines.push(line);
+                if lines.len() == 8 {
+                    break;
                 }
             }
         }
     }
+    let inputs: Vec<_> = files
+        .iter()
+        .map(|name| {
+            let path = format!("bridges/{name}.txt");
+            fs::read_to_string(root.join(&path))
+                .ok()
+                .filter(|s| s.lines().any(usable))
+                .or_else(|| fs::read_to_string(engines.join(&path)).ok())
+                .unwrap_or_default()
+        })
+        .collect();
     let mut sets = Vec::new();
-    for name in files {
-        let path = format!("bridges/{name}.txt");
-        let text = fs::read_to_string(root.join(&path))
-            .ok()
-            .filter(|s| s.lines().any(usable))
-            .or_else(|| fs::read_to_string(engines.join(&path)).ok())
-            .unwrap_or_default();
+    for text in &inputs {
         let mut items = text
             .lines()
             .map(str::trim)
             .filter(|l| usable(l))
-            .map(str::to_owned)
             .collect::<Vec<_>>();
         if !items.is_empty() {
             let pivot = now % items.len();
@@ -55,12 +63,12 @@ pub fn choose(cfg: &Profile, kind: Transport, engines: &Path, root: &Path) -> St
         for set in &sets {
             if let Some(l) = set.get(i) {
                 if !lines.contains(l) {
-                    lines.push(l.clone())
+                    lines.push(*l);
+                    if lines.len() == 20 {
+                        return lines.join("\n");
+                    }
                 }
             }
-        }
-        if lines.len() >= 20 {
-            break;
         }
     }
     lines.join("\n")
@@ -81,13 +89,12 @@ pub fn remember(root: &Path, dir: &Path, kind: Transport, connections: &str) {
     let old = fs::read_to_string(&path).unwrap_or_default();
     let torrc = fs::read_to_string(dir.join("torrc")).unwrap_or_default();
     let mut saved = vec![];
+    let connections = connections.to_ascii_uppercase();
     for line in torrc.lines().filter_map(|l| l.strip_prefix("Bridge ")) {
         if line.split_whitespace().any(|word| {
             word.len() == 40
                 && word.bytes().all(|c| c.is_ascii_hexdigit())
-                && connections
-                    .to_ascii_uppercase()
-                    .contains(&word.to_ascii_uppercase())
+                && connections.contains(&word.to_ascii_uppercase())
         }) {
             saved.push(line)
         }

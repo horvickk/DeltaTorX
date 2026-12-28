@@ -5,6 +5,14 @@ use std::path::Path;
 
 use crate::{invalid, Split};
 
+pub const PRESETS:&[(&str,&str,&str)]=&[
+                            ("Russia","ru","geosite:category-ru geosite:category-gov-ru geosite:yandex geosite:vk geosite:mailru domain:su domain:xn--p1ai domain:xn--80adxhks domain:xn--p1acf domain:xn--d1acj3b domain:xn--80asehdb domain:xn--80aswg domain:xn--c1avg domain:xn--j1aef domain:moscow domain:tatar domain:yandex"),
+                            ("Belarus","by","domain:xn--90ais"),("Kazakhstan","kz","domain:xn--80ao21a"),
+                            ("Uzbekistan","uz",""),("Ukraine","ua","domain:xn--j1amh"),
+                            ("Iran","ir","geosite:category-ir domain:xn--mgba3a4f16a"),
+                            ("China","cn","geosite:cn geosite:geolocation-cn domain:xn--fiqs8s"),("Turkey","tr",""),("Turkmenistan","tm","")
+                        ];
+
 pub fn processes(cfg: &Profile) -> io::Result<Vec<String>> {
     let mut names = vec![];
     for name in cfg
@@ -14,13 +22,18 @@ pub fn processes(cfg: &Profile) -> io::Result<Vec<String>> {
         .filter(|s| !s.is_empty())
     {
         if name.len() > 200
-            || !name.to_ascii_lowercase().ends_with(".exe")
+            || (cfg!(windows) && !name.to_ascii_lowercase().ends_with(".exe"))
+            || matches!(name, "." | "..")
             || name
                 .chars()
                 .any(|c| c.is_control() || r"\/:*?<>|".contains(c))
             || names.len() >= 256
         {
-            return Err(invalid("Use one file name per line, such as firefox.exe."));
+            return Err(invalid(if cfg!(windows) {
+                "Use one file name per line, such as firefox.exe."
+            } else {
+                "Use one executable name per line, such as firefox."
+            }));
         }
         let escaped = name
             .chars()
@@ -32,7 +45,11 @@ pub fn processes(cfg: &Profile) -> io::Result<Vec<String>> {
                 }
             })
             .collect::<String>();
-        names.push(format!(r"(?i)(^|[\\/]){escaped}$"));
+        names.push(if cfg!(windows) {
+            format!(r"(?i)(^|[\\/]){escaped}$")
+        } else {
+            format!(r"(^|/){escaped}$")
+        });
     }
     Ok(names)
 }
@@ -172,7 +189,11 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
                     }
                 })
                 .collect::<String>();
-            format!("(?i)^{escaped}$")
+            if cfg!(windows) {
+                format!("(?i)^{escaped}$")
+            } else {
+                format!("^{escaped}$")
+            }
         });
         // Only the bundled transport programs may leave via the physical interface.
         rules.push(
@@ -183,7 +204,7 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
             json!({"inbound":"tunnel","port":53,"action":"hijack-dns"}),
         );
         // The health probe must measure Tor even in an include-only profile.
-        rules.push(json!({"inbound":"tunnel","domain":"check.torproject.org","process_name":"curl.exe","network":"tcp","action":"route","outbound":last}));
+        rules.push(json!({"inbound":"tunnel","domain":"check.torproject.org","process_name":format!("curl{}",std::env::consts::EXE_SUFFIX),"network":"tcp","action":"route","outbound":last}));
         if cfg.split != Split::Off {
             let mut scope = json!({"process_path_regex":processes(cfg)?});
             if cfg.split == Split::Only {

@@ -23,6 +23,7 @@ pub trait Host: Send + 'static {
     fn check_mode(&self, mode: Mode) -> io::Result<()>;
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Command {
     Start(Profile),
     Ping,
@@ -30,7 +31,7 @@ pub enum Command {
     Exit(String),
     Stop,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Phase {
     #[default]
     Idle,
@@ -41,12 +42,13 @@ pub enum Phase {
     Error,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Snapshot {
     pub phase: Phase,
     pub message: String,
     pub candidates: Vec<(Transport, u8)>,
     pub transport: Option<Transport>,
+    #[serde(skip)]
     pub started: Option<Instant>,
     pub ping_ms: Option<u64>,
     pub pinging: bool,
@@ -86,7 +88,7 @@ fn launch(host: &impl Host, exe: &Path, cwd: &Path, args: &[&str]) -> io::Result
     host.prepare(&mut command);
     let child = command.spawn().map_err(|e| {
         io::Error::other(format!(
-            "Cannot start {} ({e}). Extract the entire ZIP.",
+            "Cannot start {} ({e}). Check the bundled engines.",
             exe.file_name().unwrap_or_default().to_string_lossy()
         ))
     })?;
@@ -305,6 +307,14 @@ impl Drop for Router {
             let _ = pipe.set_nonblocking(false);
             let _ = pipe.set_write_timeout(Some(SECOND));
             let _ = pipe.write_all(&[1]);
+            // On Linux the helper closes this channel after tearing down the
+            // interface and firewall. Wait before reporting Idle to --off.
+            #[cfg(all(target_os = "linux", not(test)))]
+            {
+                use std::io::Read;
+                let _ = pipe.set_read_timeout(Some(3 * SECOND));
+                let _ = pipe.take(8).read_to_end(&mut Vec::new());
+            }
         }
     }
 }
@@ -434,7 +444,7 @@ fn prepare(
     let reserved = claim(0)?;
     let port = reserved.local_addr()?.port();
     drop(public);
-    note(state, cfg, "Starting Windows tunnel");
+    note(state, cfg, "Starting full tunnel");
     let mut router = Router::start(host, engines, root, cfg, port)?;
     if cfg.kill_switch && !router.protected() {
         return Err(invalid("Kill Switch was not armed."));
@@ -488,9 +498,13 @@ impl Snapshot {
 // Probe the actual Tor or SSTP socket. The public mixed listener can accept
 // CONNECT before the destination is reached, or apply a bypass rule.
 fn start_ping(backend: u16, cfg: &Profile, tx: mpsc::Sender<io::Result<u64>>) {
-    let cfg = cfg.clone();
+    let relay = cfg
+        .relay()
+        .map(|r| r.map(|(host, port)| (host.to_owned(), port)));
     thread::spawn(move || {
-        let _ = tx.send(cfg.relay().and_then(|relay| crate::ping(backend, relay)));
+        let _ = tx.send(
+            relay.and_then(|r| crate::ping(backend, r.as_ref().map(|(h, p)| (h.as_str(), *p)))),
+        );
     });
 }
 
@@ -537,7 +551,7 @@ fn session(
     let mut winner = loop {
         if let Some(t) = &mut tunnel {
             if t.router.stopped()? {
-                return Err(io::Error::other("Windows tunnel closed during startup."));
+                return Err(io::Error::other("Full tunnel closed during startup."));
             }
         }
         if cfg.economy && !queue.is_empty() && attempts.len() >= 2 && Instant::now() >= next {
@@ -630,7 +644,7 @@ fn session(
                 }
                 if let Some(t) = tunnel.as_deref_mut() {
                     if t.router.stopped()? {
-                        return Err(invalid("Windows tunnel stopped."));
+                        return Err(invalid("Full tunnel stopped."));
                     }
                 }
                 if TcpStream::connect_timeout(
@@ -1126,9 +1140,10 @@ pub fn self_test(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
         wait_for_proxy(&mut router, cfg.port)?;
         crate::loopback::verify(cfg.port, listener.try_clone()?, !relay.is_empty())?;
     }
-    if cfg!(windows)
+    if (cfg!(windows)
         && std::env::var("RUNNER_ENVIRONMENT").as_deref() == Ok("github-hosted")
-        && std::env::var("DTX_TEST_WINDOWS_TUN").as_deref() == Ok("1")
+        && std::env::var("DTX_TEST_WINDOWS_TUN").as_deref() == Ok("1"))
+        || (cfg!(target_os = "linux") && std::env::var("DTX_TEST_LINUX_TUN").as_deref() == Ok("1"))
     {
         // On hosted CI, route only reserved benchmark addresses into a real
         // Wintun adapter. No default route or system DNS settings are replaced.

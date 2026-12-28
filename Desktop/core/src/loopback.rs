@@ -67,7 +67,7 @@ pub fn tun(listener: TcpListener) -> io::Result<()> {
     let ip = crate::tunnel::resolve("probe.invalid")?;
     let client = TcpStream::connect_timeout(&(ip, 80).into(), Duration::from_secs(5))?;
     check(client, listener, false, "/check")?;
-    println!("Windows TUN DNS to virtual address to HTTP through SOCKS5 passed.");
+    println!("TUN DNS to virtual address to HTTP through SOCKS5 passed.");
     Ok(())
 }
 

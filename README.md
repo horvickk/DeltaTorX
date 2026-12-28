@@ -1,7 +1,16 @@
 # DeltaTorX
 
-DeltaTorX runs on **Android** and **Windows x64**. Get the installer, portable
+DeltaTorX runs on **Android**, **Windows x64** and **Linux**. Get the installer, portable
 ZIP or Android APK from [Releases](https://github.com/horvickk/DeltaTorX/releases/latest).
+
+## Linux desktop and CLI
+
+[Linux install and build guide](Desktop/linux/README.md) · x86_64 and aarch64
+
+Run `deltatorx` for the desktop dashboard or `deltatorx-cli` for the numbered
+terminal menu. Both share settings, the tray and one background connection.
+Use `deltatorx-cli --on`, `--status`, `--off` or `--quit` from any terminal.
+The Linux default is local SOCKS5. The desktop proxy and full tunnel are opt-in.
 
 ## Windows desktop
 

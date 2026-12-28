@@ -109,7 +109,7 @@ jobs:
               exit 1
             fi
           else
-            # Wait for verified packages from both platforms before publishing the tag.
+            # Wait for verified packages from all platforms before publishing the tag.
             echo "create=true" >> "$GITHUB_OUTPUT"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
@@ -139,6 +139,14 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/windows-build.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+
+  linux:
+    needs: prepare
+    permissions:
+      contents: read
+    uses: ./.github/workflows/linux-build.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
 
@@ -412,7 +420,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    needs: [prepare, windows, android]
+    needs: [prepare, windows, android, linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -428,16 +436,21 @@ jobs:
         with:
           name: deltatorx-windows-x64
           path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: deltatorx-linux-*
+          merge-multiple: true
+          path: dist
       - name: Check platform packages and calculate SHA-256 sums
         env:
           TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           cd dist
-          for suffix in arm64-v8a.apk armeabi-v7a.apk universal.apk windows-x64-setup.exe windows-x64-portable.zip; do
+          for suffix in arm64-v8a.apk armeabi-v7a.apk universal.apk windows-x64-setup.exe windows-x64-portable.zip linux-x86_64.tar.gz linux-aarch64.tar.gz; do
             test -s "deltatorx-$TAG-$suffix"
           done
-          sha256sum -- *.apk *.exe *.zip > SHA256SUMS.txt
+          sha256sum -- *.apk *.exe *.zip *.tar.gz > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
 
       - name: Tag the verified commit
@@ -455,6 +468,7 @@ jobs:
             dist/*.apk
             dist/*.exe
             dist/*.zip
+            dist/*.tar.gz
             dist/SHA256SUMS.txt
           fail_on_unmatched_files: true
           generate_release_notes: true

@@ -153,6 +153,8 @@ pub struct App {
     active_port: u16,
     #[cfg(windows)]
     tray: Option<crate::desktop::Tray>,
+    #[cfg(target_os = "linux")]
+    pub link: Option<crate::linux::Link>,
 }
 
 impl App {
@@ -184,6 +186,8 @@ impl App {
             } else {
                 crate::desktop::Tray::new(cc, settings.tray)
             },
+            #[cfg(target_os = "linux")]
+            link: None,
             map: Default::default(),
             directory: Default::default(),
             cfg: settings.clone(),
@@ -211,14 +215,20 @@ impl App {
     fn save(&mut self, cfg: Profile) -> bool {
         let tmp = self.file.with_extension("tmp");
         let store = || -> std::io::Result<()> {
+            #[cfg(target_os = "linux")]
+            if let Some(link) = &self.link {
+                return link.save(&self.cfg, &cfg);
+            }
             cfg.validate()?;
             std::fs::write(&tmp, serde_json::to_vec_pretty(&cfg)?)?;
             #[cfg(windows)]
             if cfg.startup != self.cfg.startup {
                 crate::desktop::set_startup(cfg.startup)?
             }
+            #[cfg(not(windows))]
+            std::fs::rename(tmp, &self.file)?;
+            #[cfg(windows)]
             if let Err(e) = std::fs::rename(tmp, &self.file) {
-                #[cfg(windows)]
                 if cfg.startup != self.cfg.startup {
                     let _ = crate::desktop::set_startup(self.cfg.startup);
                 }
@@ -244,7 +254,11 @@ impl App {
         {
             self.tray.is_some()
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "linux")]
+        {
+            self.link.as_ref().is_some_and(|link| link.tray)
+        }
+        #[cfg(not(any(windows, target_os = "linux")))]
         {
             false
         }
@@ -282,7 +296,11 @@ impl App {
             (
                 Mode::System,
                 "System proxy",
-                "Apps that use Windows proxy settings",
+                if cfg!(windows) {
+                    "Apps that use Windows proxy settings"
+                } else {
+                    "Apps using GNOME or Plasma proxy settings"
+                },
             ),
             (
                 Mode::Tunnel,
@@ -292,7 +310,11 @@ impl App {
                 } else if self.cfg.kill_switch {
                     "Kill Switch on next connection"
                 } else {
-                    "TCP and DNS · Windows requests access"
+                    if cfg!(windows) {
+                        "TCP and DNS · Windows requests access"
+                    } else {
+                        "TCP and DNS · polkit authorization"
+                    }
                 },
             ),
             (
@@ -694,14 +716,18 @@ impl App {
         section(ui, "Application updates");
         help(
             ui,
-            &format!("Installed version   ·   {VERSION}   ·   Windows x64"),
+            &format!(
+                "Installed version   ·   {VERSION}   ·   {} {}",
+                std::env::consts::OS,
+                std::env::consts::ARCH
+            ),
         );
         ui.checkbox(&mut self.draft.updates, "Check GitHub for updates daily");
         help(ui, "Downloads use your local proxy when connected and contact GitHub directly when disconnected.");
         let maintenance = &mut self.maintenance;
         if let Some(job) = &maintenance.transfer {
             let (phase, count) = match job.stage {
-                Stage::Download(n) => ("Downloading installer", n),
+                Stage::Download(n) => ("Downloading package", n),
                 Stage::Verify(n) => ("Verifying SHA-256", n),
             };
             let fraction = count as f32 / job.size as f32;
@@ -736,13 +762,20 @@ impl App {
                     maintenance.check(ui.ctx(), port);
                 }
                 if let Some(upd) = &maintenance.update {
-                    let label = format!("Download {} installer", upd.tag);
+                    let label = format!("Download {}", upd.tag);
                     if ui.add_enabled(enabled, Button::new(label)).clicked() {
                         maintenance.download(ui.ctx(), port);
                     }
                 }
                 if let Some(path) = &maintenance.installer {
-                    if ui.button("Show installer").clicked() {
+                    if ui
+                        .button(if cfg!(windows) {
+                            "Show installer"
+                        } else {
+                            "Show archive"
+                        })
+                        .clicked()
+                    {
                         show_folder(path.parent().unwrap());
                     }
                 }
@@ -753,7 +786,9 @@ impl App {
             if maintenance.installer.is_some() {
                 help(
                     ui,
-                    if self.tray_available() {
+                    if cfg!(target_os = "linux") {
+                        "Quit DeltaTorX from the tray or run deltatorx-cli --quit, then extract the archive and run install.sh."
+                    } else if self.tray_available() {
                         "Choose Show installer, then right-click the tray icon and select Quit before running setup."
                     } else {
                         "Choose Show installer and close DeltaTorX before running setup."
@@ -765,7 +800,7 @@ impl App {
             "View releases on GitHub",
             "https://github.com/horvickk/DeltaTorX/releases/latest",
         );
-        help(ui, "Only installers matching the published size and SHA-256 are saved. Installation always requires your action.");
+        help(ui, "Only packages matching the published size and SHA-256 are saved. Installation always requires your action.");
     }
 
     fn preferences(&mut self, ui: &mut Ui, w: f32, h: f32, s: &Snapshot) {
@@ -838,12 +873,12 @@ impl App {
                             help(right,"Start one transport first. Allow at most two at a time and reduce background polling.");
                             right.checkbox(&mut self.draft.memory,"Remember working bridges");
                             right.checkbox(&mut self.draft.recovery,"Retry after connection failure");
-                            right.checkbox(&mut self.draft.startup,"Launch at Windows sign-in");
-                            right.add_enabled(self.draft.startup, Checkbox::new(&mut self.draft.tray,"Start in tray at Windows sign-in"));
+                            right.checkbox(&mut self.draft.startup,if cfg!(windows) {"Launch at Windows sign-in"}else{"Launch at desktop login"});
+                            right.add_enabled(self.draft.startup, Checkbox::new(&mut self.draft.tray,if cfg!(windows) {"Start in tray at Windows sign-in"}else{"Start in tray at login"}));
                             right.checkbox(&mut self.draft.kill_switch,"Kill Switch  ·  Full tunnel only");
                             help(right,"Block direct traffic during a session and recovery. Disconnect or quit to restore access.");
-                            if cfg!(windows) && !self.preview && !self.tray_available(){
-                                right.colored_label(GOLD,"Tray unavailable. The app will start on the taskbar.");
+                            if !self.preview && !self.tray_available(){
+                                right.colored_label(GOLD,if cfg!(windows) {"Tray unavailable. The app will start on the taskbar."}else{"No tray host. Reopen with deltatorx or stop with deltatorx-cli --off."});
                             }
                         });
                     }
@@ -884,13 +919,7 @@ impl App {
                     2=>{
                         section(ui,"Routing rules");
                         help(ui,"The first matching rule wins. Use proxy, bypass or block. Bypass sends matching traffic outside Tor. Unmatched TCP uses the selected chain.");
-                        let presets=[
-                            ("Russia","ru","geosite:category-ru geosite:category-gov-ru geosite:yandex geosite:vk geosite:mailru domain:su domain:xn--p1ai domain:xn--80adxhks domain:xn--p1acf domain:xn--d1acj3b domain:xn--80asehdb domain:xn--80aswg domain:xn--c1avg domain:xn--j1aef domain:moscow domain:tatar domain:yandex"),
-                            ("Belarus","by","domain:xn--90ais"),("Kazakhstan","kz","domain:xn--80ao21a"),
-                            ("Uzbekistan","uz",""),("Ukraine","ua","domain:xn--j1amh"),
-                            ("Iran","ir","geosite:category-ir domain:xn--mgba3a4f16a"),
-                            ("China","cn","geosite:cn geosite:geolocation-cn domain:xn--fiqs8s"),("Turkey","tr",""),("Turkmenistan","tm","")
-                        ];
+                        let presets=deltatorx_core::PRESETS;
                         ui.horizontal_wrapped(|ui|{
                             ComboBox::from_id_salt("region").selected_text(presets[self.region].0).show_ui(ui,|ui|{
                                 for(i,(name,_,_)) in presets.iter().enumerate(){ui.selectable_value(&mut self.region,i,*name);}
@@ -920,11 +949,11 @@ impl App {
                         if let Some(paths)=ui.ctx().input(|i|(!i.raw.dropped_files.is_empty()).then(||i.raw.dropped_files.clone())){
                             for f in paths{
                                 if let Some(name)=f.path.as_ref().and_then(|p|p.file_name()).and_then(|s|s.to_str()){
-                                    if name.to_ascii_lowercase().ends_with(".exe"){toggle_app(&mut self.draft.processes,name,true)}
+                                    if !cfg!(windows) || name.to_ascii_lowercase().ends_with(".exe"){toggle_app(&mut self.draft.processes,name,true)}
                                 }
                             }
                         }
-                        multiline(ui,&mut self.draft.processes,"Drop .exe files here or enter one file name per line, e.g. firefox.exe",3);
+                        multiline(ui,&mut self.draft.processes,if cfg!(windows) {"Drop .exe files here or enter one file name per line, e.g. firefox.exe"}else{"Drop executables or enter one name per line, e.g. firefox"},3);
                         ui.horizontal(|ui|{
                             if ui.button("List running apps").clicked(){self.apps=running_apps();}
                             edit_line(ui,&mut self.query,"Search…");
@@ -932,7 +961,7 @@ impl App {
                         let q=self.query.to_lowercase();
                         ui.horizontal_wrapped(|ui|{
                             for name in self.apps.iter().filter(|x|x.to_lowercase().contains(&q)){
-                                let selected=self.draft.processes.lines().any(|a|a.trim().eq_ignore_ascii_case(name));
+                                let selected=self.draft.processes.lines().any(|a|same_app(a.trim(),name));
                                 if ui.selectable_label(selected,name).clicked(){toggle_app(&mut self.draft.processes,name,!selected)}
                             }
                         });
@@ -1057,11 +1086,18 @@ fn add_rule(items: &mut String, rule: &str) {
         items.push_str(rule);
     }
 }
+fn same_app(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
+}
 fn toggle_app(items: &mut String, name: &str, on: bool) {
     let mut list = items
         .lines()
         .map(str::trim)
-        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case(name))
+        .filter(|s| !s.is_empty() && !same_app(s, name))
         .collect::<Vec<_>>();
     if on {
         list.push(name);
@@ -1077,10 +1113,24 @@ fn show_folder(path: &std::path::Path) {
     }
 }
 #[cfg(not(windows))]
-fn show_folder(_: &std::path::Path) {}
+fn show_folder(path: &std::path::Path) {
+    let path = path.to_owned();
+    std::thread::spawn(move || {
+        let _ = std::process::Command::new("xdg-open").arg(path).status();
+    });
+}
 #[cfg(not(windows))]
 fn running_apps() -> Vec<String> {
-    Vec::new()
+    std::fs::read_dir("/proc")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().parse::<u32>().is_ok())
+        .filter_map(|e| std::fs::read_link(e.path().join("exe")).ok())
+        .filter_map(|p| Some(p.file_name()?.to_str()?.to_owned()))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 #[cfg(windows)]
 fn running_apps() -> Vec<String> {
@@ -1107,6 +1157,10 @@ fn running_apps() -> Vec<String> {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
+        #[cfg(target_os = "linux")]
+        if let Some(link) = &mut self.link {
+            link.poll(&mut self.cfg, &mut self.active_port, self.settings);
+        }
         let s = self.shared.lock().unwrap().clone();
         if !self.preview {
             self.maintenance.poll(

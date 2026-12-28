@@ -1,0 +1,18 @@
+[package]
+name = "deltatorx-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[lib]
+name = "deltatorx_linux"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+deltatorx-core = { path = "../core" }
+serde = { workspace = true, features = ["rc"] }
+serde_json.workspace = true
+fs2 = "0.4"
+libc = "0.2"
+signal-hook = "0.3"
+ksni = { version = "0.3.9", features = ["blocking"] }
