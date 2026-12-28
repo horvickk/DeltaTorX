@@ -53,11 +53,14 @@ if __name__ == "__main__":
     run("ip", "address", "add", "192.0.2.1/24", "dev", "dummy0")
     run("ip", "link", "set", "dummy0", "up")
     run("ip", "route", "add", "default", "via", "192.0.2.2")
-    with tempfile.TemporaryDirectory(dir="/opt") as directory:
+    # Use the same ownership and mode guarantees as install.sh --system.
+    # Hosted runners can make /opt group-writable.
+    with tempfile.TemporaryDirectory(dir="/root") as directory:
         root = Path(directory)
-        (root / "engines").mkdir()
+        (root / "engines").mkdir(mode=0o755)
         for name in ("deltatorx-cli", "engines/sing-box"):
-            shutil.copy(Path("dist/DeltaTorX") / name, root / name)
+            shutil.copyfile(Path("dist/DeltaTorX") / name, root / name)
+            (root / name).chmod(0o755)
         for enabled in (False, True):
             check_worker(root / "deltatorx-cli", enabled)
     print("Both full tunnel profiles, blocked state and cleanup passed.")

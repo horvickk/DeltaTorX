@@ -38,13 +38,13 @@ jobs:
         with:
           go-version: '1.27.x'
           cache-dependency-path: Desktop/gate/go.sum
-      - uses: actions/cache@v4
+      - uses: actions/cache/restore@v4
+        id: rust-cache
         with:
           path: |
             ~/.cargo/registry
             Desktop/target
-          key: dt-linux-${{ matrix.arch }}-${{ hashFiles('Desktop/Cargo.lock') }}-${{ github.sha }}
-          restore-keys: dt-linux-${{ matrix.arch }}-${{ hashFiles('Desktop/Cargo.lock') }}-
+          key: dt-linux-${{ matrix.arch }}-${{ hashFiles('Desktop/Cargo.lock') }}
       - run: |
           sudo apt-get update -qq
           sudo apt-get install -y xvfb xauth libgl1-mesa-dri libxkbcommon-x11-0 dbus-x11 nftables libglib2.0-bin gsettings-desktop-schemas libevent-dev
@@ -55,6 +55,13 @@ jobs:
           cargo build --locked --release --workspace
           cargo test --locked --release --workspace
           dbus-run-session -- python3 tools/linux-smoke.py
+      - uses: actions/cache/save@v4
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            Desktop/target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
       - name: Render the Linux interface without network access
         run: |
           LIBGL_ALWAYS_SOFTWARE=1 timeout 60s xvfb-run -a target/release/deltatorx --preview

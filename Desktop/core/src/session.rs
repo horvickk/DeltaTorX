@@ -23,7 +23,6 @@ pub trait Host: Send + 'static {
     fn check_mode(&self, mode: Mode) -> io::Result<()>;
 }
 
-#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Command {
     Start(Profile),
     Ping,
@@ -849,6 +848,10 @@ pub fn run(
             };
             let mut tunnel = match prepare(&host, &engines, &root, &cfg, &state) {
                 Ok(t) => t,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {
+                    *state.lock().unwrap() = Snapshot::default();
+                    continue;
+                }
                 Err(e) => {
                     note(&state, &cfg, e.to_string());
                     let mut s = state.lock().unwrap();

@@ -9,9 +9,17 @@ use std::{
     os::{fd::OwnedFd, unix::fs::MetadataExt},
     path::Path,
     process::{Child, Command, Stdio},
+    sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
+// One user session is serialized by the daemon. A pending desktop prompt
+// must not prevent --off or Quit from cancelling the connection.
+static CANCEL_AUTH: AtomicBool = AtomicBool::new(false);
+pub(crate) fn cancel_auth(cancel: bool) {
+    CANCEL_AUTH.store(cancel, Ordering::Release);
+}
+
 const SEC: Duration = Duration::from_secs(1);
 const MAX: usize = 1024 * 1024;
 const MARK: u32 = 0x44_54_58;
@@ -20,7 +28,7 @@ fn trusted(path: &Path) -> io::Result<()> {
     for part in path.ancestors() {
         let m = fs::symlink_metadata(part)?;
         if m.uid() != 0 || m.mode() & 0o022 != 0 || m.is_symlink() {
-            return Err(io::Error::other("Full tunnel requires a root-owned installation. Run sudo ./install.sh --system from the package."));
+            return Err(io::Error::other(format!("Full tunnel needs a protected system installation (check {}). Run sudo ./install.sh --system from the package.",part.display())));
         }
     }
     Ok(())
@@ -48,7 +56,7 @@ fn pair() -> io::Result<(TcpStream, TcpStream)> {
 pub fn request(cfg: &Profile, port: u16) -> io::Result<TcpStream> {
     check()?;
     let (mut client, child) = pair()?;
-    client.set_read_timeout(Some(90 * SEC))?;
+    client.set_read_timeout(Some(Duration::from_millis(200)))?;
     client.set_write_timeout(Some(5 * SEC))?;
     let mut process = Command::new("/usr/bin/pkexec")
         .arg("--disable-internal-agent")
@@ -62,12 +70,32 @@ pub fn request(cfg: &Profile, port: u16) -> io::Result<TcpStream> {
         let _ = process.wait();
     });
     let mut signal = [0];
-    client.read_exact(&mut signal).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "Authorization cancelled or unavailable. Start a polkit agent and reconnect.",
-        )
-    })?;
+    let deadline = Instant::now() + 90 * SEC;
+    loop {
+        if CANCEL_AUTH.load(Ordering::Acquire) {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "Authorization cancelled.",
+            ));
+        }
+        match client.read_exact(&mut signal) {
+            Ok(()) => break,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                ) && Instant::now() < deadline =>
+            {
+                continue
+            }
+            Err(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "Authorization cancelled or unavailable. Start a polkit agent and reconnect.",
+                ))
+            }
+        }
+    }
     if signal != [0] {
         return Err(io::Error::other("Invalid tunnel helper response."));
     }
@@ -206,7 +234,7 @@ pub fn worker() -> io::Result<()> {
         .args(["run", "-c", "stdin"])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::inherit());
     if cfg.economy {
         cmd.env("GOMAXPROCS", "2").env("GOMEMLIMIT", "96MiB");
     }

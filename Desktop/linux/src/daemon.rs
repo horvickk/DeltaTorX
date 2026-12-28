@@ -166,6 +166,7 @@ impl Service {
             Request::Start if idle => {
                 let cfg = profile(&self.root)?;
                 cfg.validate()?;
+                crate::tunnel::cancel_auth(false);
                 self.port = cfg.port;
                 *self.state.lock().unwrap() = Snapshot {
                     phase: Phase::Connecting,
@@ -181,6 +182,7 @@ impl Service {
                 ))
             }
             Request::Stop if !idle && !self.stopping => {
+                crate::tunnel::cancel_auth(true);
                 self.stopping = true;
                 Command::Stop
             }
@@ -315,6 +317,7 @@ pub fn serve() -> io::Result<()> {
                 continue;
             };
             if matches!(req, Request::Quit) {
+                crate::tunnel::cancel_auth(true);
                 drop(listener);
                 drop(socket);
                 drop(service);

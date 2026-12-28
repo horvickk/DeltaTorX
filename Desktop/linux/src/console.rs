@@ -100,6 +100,10 @@ fn connect(client: &Client) -> io::Result<()> {
     Ok(())
 }
 fn disconnect(client: &Client) -> io::Result<()> {
+    if client.current()?.is_none() && state_dir()?.join("proxy-backup.json").is_file() {
+        // After a crash the daemon lock must be acquired before recovery.
+        client.ensure()?;
+    }
     if client.current()?.is_some() {
         let mut reply = client.call(Request::Stop)?;
         let start = Instant::now();
