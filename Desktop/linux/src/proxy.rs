@@ -211,3 +211,60 @@ pub fn install(root: &Path, port: u16) -> io::Result<Box<dyn Send>> {
     b.notify()?;
     Ok(Box::new(guard))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn restores_previous_desktop_and_preserves_user_changes() {
+        // A fresh subprocess with the file backend cannot touch the user's
+        // dconf session. Also exercise the recovery path after an unclean exit.
+        if std::env::var_os("DTX_TEST_GSETTINGS").is_none() {
+            if Command::new("gsettings")
+                .arg("list-schemas")
+                .output()
+                .ok()
+                .is_none_or(|o| {
+                    !String::from_utf8_lossy(&o.stdout).contains("org.gnome.system.proxy")
+                })
+            {
+                return;
+            }
+            let dir = std::env::temp_dir().join(format!("DTX gsettings-{}", std::process::id()));
+            crate::private(&dir).unwrap();
+            let status = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "proxy::tests::restores_previous_desktop_and_preserves_user_changes",
+                ])
+                .env_clear()
+                .env("PATH", "/usr/bin:/bin")
+                .env("DTX_TEST_GSETTINGS", "1")
+                .env("XDG_CONFIG_HOME", &dir)
+                .env("HOME", &dir)
+                .env("GSETTINGS_BACKEND", "keyfile")
+                .env("DBUS_SESSION_BUS_ADDRESS", "disabled:")
+                .status()
+                .unwrap();
+            let _ = fs::remove_dir_all(dir);
+            assert!(status.success());
+            return;
+        }
+        assert_eq!(std::env::var("GSETTINGS_BACKEND").as_deref(), Ok("keyfile"));
+        let root = PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap());
+        let b = Backend::Gnome;
+        b.access(".http.host", Some("'before.local'")).unwrap();
+        let session = install(&root, 9050).unwrap();
+        assert_eq!(b.access("mode", None).unwrap(), "'manual'");
+        assert_eq!(b.access(".http.port", None).unwrap(), "9050");
+        b.access(".https.host", Some("'manual.local'")).unwrap();
+        drop(session);
+        assert_eq!(b.access("mode", None).unwrap(), "'none'");
+        assert_eq!(b.access(".http.host", None).unwrap(), "'before.local'");
+        assert_eq!(b.access(".https.host", None).unwrap(), "'manual.local'");
+        std::mem::forget(install(&root, 9111).unwrap());
+        restore(&root).unwrap();
+        assert!(!root.join(JOURNAL).exists());
+        assert_eq!(b.access(".http.host", None).unwrap(), "'before.local'");
+    }
+}

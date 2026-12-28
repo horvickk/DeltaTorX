@@ -1043,8 +1043,17 @@ fn verify_bridge(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
     }
 }
 
-/// Package smoke test. Never changes the machine proxy, creates an adapter or
-/// makes an external connection. Exercise the exact binaries from the ZIP.
+fn verify_tor(host: &impl Host, engines: &Path, dir: &Path) -> io::Result<bool> {
+    let mut command = Process::new(engine(engines, "tor/tor"));
+    command
+        .current_dir(engines)
+        .args(["--verify-config", "-f"])
+        .arg(dir.join("torrc"));
+    host.prepare(&mut command);
+    Ok(command.status()?.success())
+}
+
+/// Offline package test. Only the explicit TUN test adds a temporary adapter.
 pub fn self_test(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()> {
     fs::create_dir_all(root)?;
     let mut cfg = Profile::default();
@@ -1059,12 +1068,7 @@ pub fn self_test(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
         Transport::Fresh,
     ] {
         let dir = configure(&cfg, kind, engines, root, None)?;
-        let check = Process::new(engine(engines, "tor/tor"))
-            .current_dir(engines)
-            .args(["--verify-config", "-f"])
-            .arg(dir.join("torrc"))
-            .status()?;
-        if !check.success() {
+        if !verify_tor(host, engines, &dir)? {
             return Err(invalid(format!("Invalid {} profile.", kind.label())));
         }
     }
@@ -1093,12 +1097,7 @@ pub fn self_test(host: &impl Host, engines: &Path, root: &Path) -> io::Result<()
     let sink = std::net::UdpSocket::bind("127.0.0.1:0")?;
     let (resolver, local) = dns_bridge(host, engines, root, Some(&sink.local_addr()?.to_string()))?;
     let profile = configure(&cfg, Transport::Dnstt, engines, root, Some(local))?;
-    let check = Process::new(engine(engines, "tor/tor"))
-        .current_dir(engines)
-        .args(["--verify-config", "-f"])
-        .arg(profile.join("torrc"))
-        .status()?;
-    if !check.success() {
+    if !verify_tor(host, engines, &profile)? {
         return Err(invalid("Invalid DNSTT bridge."));
     }
     drop(resolver);

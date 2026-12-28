@@ -321,3 +321,28 @@ mod tests {
         }
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_executables_use_exact_case_and_path_boundaries() {
+    let mut p = Profile {
+        mode: Mode::Tunnel,
+        split: Split::Only,
+        processes: "firefox\nMy.App+".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        processes(&p).unwrap(),
+        [r"(^|/)firefox$", r"(^|/)My\.App\+$"]
+    );
+    let cfg = configuration(&p, 9191, Path::new("/opt/Apps (test)")).unwrap();
+    assert_eq!(cfg["route"]["rules"][2]["process_name"], "curl");
+    assert_eq!(
+        cfg["route"]["rules"][1]["process_path_regex"][0],
+        r"^/opt/Apps \(test\)/tor/tor$"
+    );
+    for invalid in ["/usr/bin/firefox", "fire*", ".."] {
+        p.processes = invalid.into();
+        assert!(p.validate().is_err());
+    }
+}

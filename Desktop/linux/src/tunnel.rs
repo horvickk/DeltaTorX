@@ -224,7 +224,7 @@ pub fn worker() -> io::Result<()> {
             signal(4)?;
             return Err(io::Error::other("Routing engine unavailable."));
         }
-        if Path::new("/sys/class/net/DeltaTorX").exists()
+        if unsafe { libc::if_nametoindex(c"DeltaTorX".as_ptr()) != 0 }
             && TcpStream::connect(("127.0.0.1", cfg.port)).is_ok()
         {
             break;

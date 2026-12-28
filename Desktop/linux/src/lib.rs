@@ -120,7 +120,11 @@ pub struct Platform;
 impl Host for Platform {
     fn prepare(&self, command: &mut Command) {
         command.process_group(0);
-        if !Path::new(command.get_program()).ends_with("tor/tor") {
+        if Path::new(command.get_program()).ends_with("tor/tor") {
+            // The Linux Expert Bundle ships libevent and its TLS libraries
+            // beside Tor. Its working directory is always the engines root.
+            command.env("LD_LIBRARY_PATH", "./tor:./tor/lib");
+        } else {
             command.env("GOMAXPROCS", "2").env("GOMEMLIMIT", "96MiB");
         }
         death_signal(command);

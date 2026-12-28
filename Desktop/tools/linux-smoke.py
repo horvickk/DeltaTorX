@@ -8,7 +8,7 @@ import socket
 import subprocess
 import sys
 import tempfile
-import time
+import re
 
 
 def fixture(role):
@@ -75,6 +75,16 @@ def main(root):
         assert not json.loads(settings.read_text())["economy"]
         assert state.stat().st_mode & 0o077 == 0
         assert "192.0.2.15" in run("--status")
+        if "DBUS_SESSION_BUS_ADDRESS" in env:
+            def dbus(dest, path, method, *args):
+                return subprocess.check_output(["gdbus", "call", "--session", "--dest", dest,
+                                                "--object-path", path, "--method", method, *args], text=True)
+            names = dbus("org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus.ListNames")
+            items = re.findall(r"org.kde.StatusNotifierItem-[0-9]+-[0-9]+", names)
+            assert len(items) == 1
+            title = dbus(items[0], "/StatusNotifierItem", "org.freedesktop.DBus.Properties.Get",
+                         "org.kde.StatusNotifierItem", "Title")
+            assert "DeltaTorX" in title and "Online" in title, title
         assert "Подключено" in run("--on")
         assert "Отключено" in run(keys="2\n")
         assert "Подключено" in run("--on")

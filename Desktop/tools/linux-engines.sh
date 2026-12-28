@@ -42,6 +42,8 @@ rm -rf "$vendor"
 mkdir -p "$vendor"/{docs,bridges,rules}
 tar -xzf "$cache/$tor" -C "$vendor"
 chmod +x "$vendor/tor/tor" "$vendor/tor/pluggable_transports/lyrebird"
+LD_LIBRARY_PATH="$vendor/tor:$vendor/tor/lib" ldd "$vendor/tor/tor"
+LD_LIBRARY_PATH="$vendor/tor:$vendor/tor/lib" "$vendor/tor/tor" --version
 cp ../Android/app/src/main/assets/bridges/*.txt "$vendor/bridges/"
 router=sing-box-1.14.11-linux-$arch.tar.gz
 verified "https://github.com/SagerNet/sing-box/releases/download/v1.14.11/$router" "$digest" "$cache/$router"

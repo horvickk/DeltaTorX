@@ -38,9 +38,16 @@ jobs:
         with:
           go-version: '1.27.x'
           cache-dependency-path: Desktop/gate/go.sum
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            Desktop/target
+          key: dt-linux-${{ matrix.arch }}-${{ hashFiles('Desktop/Cargo.lock') }}-${{ github.sha }}
+          restore-keys: dt-linux-${{ matrix.arch }}-${{ hashFiles('Desktop/Cargo.lock') }}-
       - run: |
           sudo apt-get update -qq
-          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libxkbcommon-x11-0 dbus-x11 nftables
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libxkbcommon-x11-0 dbus-x11 nftables libglib2.0-bin gsettings-desktop-schemas libevent-dev
           rustup default stable
           cargo fmt --all -- --check
       - name: Build and test both clients
@@ -62,6 +69,8 @@ jobs:
       - name: Exercise DNS and HTTP on a reserved subnet only
         run: |
           sudo env DTX_TEST_LINUX_TUN=1 dist/DeltaTorX/deltatorx --self-test
+      - name: Check full tunnel and Kill Switch inside an offline network namespace
+        run: sudo timeout 60s unshare --net python3 tools/linux-tunnel-smoke.py
       - uses: actions/upload-artifact@v4
         with:
           name: deltatorx-linux-${{ matrix.arch }}

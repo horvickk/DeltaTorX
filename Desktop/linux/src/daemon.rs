@@ -52,7 +52,9 @@ const TIMEOUT: Duration = Duration::from_secs(3);
 const LIMIT: u64 = 4 * 1024 * 1024;
 
 fn receive<T: serde::de::DeserializeOwned>(s: &UnixStream) -> io::Result<T> {
-    s.set_read_timeout(Some(TIMEOUT))?;
+    if s.read_timeout()?.is_none() {
+        s.set_read_timeout(Some(TIMEOUT))?;
+    }
     let mut buf = Vec::new();
     s.take(LIMIT + 1).read_to_end(&mut buf)?;
     if buf.len() as u64 > LIMIT {
@@ -72,6 +74,9 @@ impl Client {
     }
     pub fn call(&self, req: Request) -> io::Result<Reply> {
         let s = UnixStream::connect(self.root.join(SOCKET))?;
+        if matches!(req, Request::Quit) {
+            s.set_read_timeout(Some(Duration::from_secs(115)))?;
+        }
         send(&s, &req)?;
         let mut reply: Reply = receive(&s)?;
         if let Some(msg) = reply.error {
@@ -83,6 +88,9 @@ impl Client {
         Ok(reply)
     }
     pub fn current(&self) -> io::Result<Option<Reply>> {
+        if !self.root.join(SOCKET).try_exists()? {
+            return Ok(None);
+        }
         match self.call(Request::Status) {
             Err(e)
                 if matches!(
@@ -325,4 +333,59 @@ pub fn serve() -> io::Result<()> {
     })();
     drop(lock);
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn one_worker_and_conflict_safe_profile_edits() {
+        let root = std::env::temp_dir().join(format!("DTX profile-{}", std::process::id()));
+        crate::private(&root).unwrap();
+        assert_eq!(root.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        let (tx, rx) = mpsc::channel();
+        let state = Arc::new(Mutex::new(Snapshot::default()));
+        let mut service = Service {
+            tx,
+            root: root.clone(),
+            state: state.clone(),
+            revision: 0,
+            port: 0,
+            stopping: false,
+        };
+        let saved = profile(&root).unwrap();
+        assert_eq!(saved.mode, deltatorx_core::Mode::Socks);
+        service.handle(Request::Start).unwrap();
+        service.handle(Request::Start).unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Command::Start(_))));
+        assert!(rx.try_recv().is_err());
+        let next = Profile {
+            port: 9966,
+            exit: "NL".into(),
+            ..saved.clone()
+        };
+        let save_request = || Request::Save {
+            before: Box::new(saved.clone()),
+            after: Box::new(next.clone()),
+        };
+        state.lock().unwrap().phase = Phase::Online;
+        service.handle(save_request()).unwrap();
+        assert_eq!(profile(&root).unwrap(), next);
+        assert!(service.handle(save_request()).is_err());
+        assert_eq!(service.status(false).port, saved.port);
+        assert!(matches!(rx.try_recv(),Ok(Command::Exit(c)) if c=="NL"));
+        service.handle(Request::Stop).unwrap();
+        service.handle(Request::Stop).unwrap();
+        assert!(service.handle(Request::Start).is_err());
+        assert_eq!(service.status(true).state.phase, Phase::Stopping);
+        assert!(matches!(rx.try_recv(), Ok(Command::Stop)));
+        assert!(rx.try_recv().is_err());
+        state.lock().unwrap().phase = Phase::Idle;
+        assert_eq!(service.status(false).state.phase, Phase::Idle);
+        service.handle(Request::Start).unwrap();
+        assert!(matches!(rx.try_recv(),Ok(Command::Start(c)) if c.port==9966));
+        fs::remove_dir_all(root).unwrap();
+    }
 }

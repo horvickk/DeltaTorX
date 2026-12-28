@@ -116,3 +116,35 @@ fn validates_downloads_and_ignores_directives() {
     assert!(!usable("SocksPort 0.0.0.0:80"));
     assert!(!usable("obfs4 192.0.2.1:20\nDataDirectory /tmp"));
 }
+
+#[test]
+fn mixed_lists_prioritize_matching_memory_and_bound_unique_entries() {
+    let root = std::env::temp_dir().join(format!("DTX bridges-{}", std::process::id()));
+    fs::create_dir_all(root.join("bridges")).unwrap();
+    let memory = "192.0.2.1:42";
+    fs::write(
+        root.join("working.txt"),
+        format!(
+            "{}{}\n{memory}",
+            "snowflake 192.0.2.2:43\n".repeat(12),
+            memory
+        ),
+    )
+    .unwrap();
+    let list = (1..=90)
+        .map(|p| format!("192.0.2.1:{p}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    fs::write(root.join("bridges/vanilla.txt"), list).unwrap();
+    let picked = choose(&Profile::default(), Transport::Combined, &root, &root);
+    assert_eq!(picked.lines().next(), Some(memory));
+    assert_eq!(picked.lines().count(), 20);
+    assert_eq!(
+        picked
+            .lines()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        20
+    );
+    fs::remove_dir_all(root).unwrap();
+}
