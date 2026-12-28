@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// Side effects are platform adapters. Returning the guard drops all OS-specific
-/// state when a connection fails or when the user closes the window.
+/// state when a connection fails or when the user quits the app.
 pub trait Host: Send + 'static {
     fn prepare(&self, command: &mut Process);
     fn supervise(&self, process: &Child) -> io::Result<Box<dyn Send>>;
@@ -49,6 +49,8 @@ pub struct Snapshot {
     pub transport: Option<Transport>,
     pub started: Option<Instant>,
     pub ping_ms: Option<u64>,
+    pub pinging: bool,
+    pub https_ms: Option<u64>,
     pub measuring: bool,
     pub read: u64,
     pub written: u64,
@@ -452,6 +454,46 @@ fn claim(port: u16) -> io::Result<TcpListener> {
         .map_err(|_| invalid(format!("Port {port} is busy. Change it in Settings.")))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Check {
+    Route,
+    Retry,
+    Manual,
+}
+
+impl Snapshot {
+    fn https_failed(
+        &mut self,
+        check: Check,
+        recovery: bool,
+        error: io::Error,
+    ) -> io::Result<Option<Check>> {
+        // A manual diagnostic must never tear down a working connection.
+        if check != Check::Manual && (self.phase != Phase::Online || recovery) {
+            return if check == Check::Route {
+                Ok(Some(Check::Retry))
+            } else {
+                Err(error)
+            };
+        }
+        self.measuring = false;
+        self.https_ms = None;
+        self.ip = None;
+        self.country = None;
+        self.message = "HTTPS check failed. Test again or reconnect.".into();
+        Ok(None)
+    }
+}
+
+// Probe the actual Tor or SSTP socket. The public mixed listener can accept
+// CONNECT before the destination is reached, or apply a bypass rule.
+fn start_ping(backend: u16, cfg: &Profile, tx: mpsc::Sender<io::Result<u64>>) {
+    let cfg = cfg.clone();
+    thread::spawn(move || {
+        let _ = tx.send(cfg.relay().and_then(|relay| crate::ping(backend, relay)));
+    });
+}
+
 fn session(
     host: &impl Host,
     engines: &Path,
@@ -630,28 +672,35 @@ fn session(
     // Delay the system proxy switch and Online state until a real response.
     let mut proxy = None;
     let (tx, rx) = mpsc::channel();
+    let (ping_tx, ping_rx) = mpsc::channel();
+    let mut pinging = false;
     let mut measuring = false;
-    let mut request = true;
+    let mut request = Some(Check::Route);
     let mut stats = Instant::now();
     let mut sample = Instant::now();
     let mut ready = false;
-    let mut failures = 0;
     loop {
-        if request && !measuring {
-            request = false;
+        if let Some(check) = request.take_if(|_| !measuring && !pinging) {
             measuring = true;
-            state.lock().unwrap().measuring = true;
+            if ready {
+                pinging = true;
+                start_ping(backend, cfg, ping_tx.clone());
+            }
+            {
+                let mut s = state.lock().unwrap();
+                s.measuring = true;
+                s.pinging = pinging;
+            }
             let tx = tx.clone();
             let config = cfg.clone();
             thread::spawn(move || {
-                let _ = tx.send(crate::probe::run(&config));
+                let _ = tx.send((check, crate::probe::run(&config)));
             });
         }
-        if let Ok(result) = rx.try_recv() {
+        if let Ok((check, result)) = rx.try_recv() {
             measuring = false;
             match result {
                 Ok(p) => {
-                    failures = 0;
                     if !ready {
                         if cfg.mode == Mode::System {
                             proxy = Some(host.proxy(root, cfg.port)?);
@@ -662,7 +711,10 @@ fn session(
                             }
                         }
                         ready = true;
+                        pinging = true;
+                        start_ping(backend, cfg, ping_tx.clone());
                         let mut s = state.lock().unwrap();
+                        s.pinging = true;
                         s.phase = Phase::Online;
                         s.started = Some(Instant::now());
                         s.transport = Some(winner.kind);
@@ -682,30 +734,29 @@ fn session(
                     note(state, cfg, format!("HTTPS check passed in {} ms", p.ms));
                     let mut s = state.lock().unwrap();
                     s.measuring = false;
-                    s.ping_ms = Some(p.ms);
+                    s.https_ms = Some(p.ms);
                     s.ip = p.ip;
                     s.country = country;
                     s.message.clear();
                 }
                 Err(e) => {
-                    failures += 1;
                     note(state, cfg, e.to_string());
-                    if !ready && failures >= 2 {
-                        return Err(e);
-                    }
-                    if !ready || (cfg.recovery && failures == 1) {
-                        request = true;
-                    } else if cfg.recovery {
-                        return Err(e);
-                    } else {
-                        let mut s = state.lock().unwrap();
-                        s.measuring = false;
-                        s.ping_ms = None;
-                        s.ip = None;
-                        s.message = "Route check failed. Test again or reconnect.".to_string();
+                    let retry = state.lock().unwrap().https_failed(check, cfg.recovery, e)?;
+                    if request.is_none() {
+                        request = retry;
                     }
                 }
             }
+        }
+        if let Ok(result) = ping_rx.try_recv() {
+            pinging = false;
+            match &result {
+                Ok(ms) => note(state, cfg, format!("TCP ping  ·  {ms} ms")),
+                Err(e) => note(state, cfg, format!("TCP ping failed: {e}")),
+            }
+            let mut s = state.lock().unwrap();
+            s.pinging = false;
+            s.ping_ms = result.ok();
         }
         if Instant::now() >= stats {
             let resolver_stopped = match &mut winner.resolver {
@@ -732,14 +783,16 @@ fn session(
             sample = Instant::now();
             stats = sample + if cfg.economy { 3 * SECOND } else { SECOND };
         }
-        let wait = if measuring {
+        let wait = if measuring || pinging || request.is_some() {
             Duration::from_millis(200)
         } else {
             stats.saturating_duration_since(Instant::now())
         };
         match commands.recv_timeout(wait) {
             Ok(Command::Stop) | Err(RecvTimeoutError::Disconnected) => break,
-            Ok(Command::Ping) if !measuring => request = true,
+            Ok(Command::Ping) if ready && !measuring && !pinging && request.is_none() => {
+                request = Some(Check::Manual);
+            }
             Ok(Command::Inspect) if ready => {
                 let list = inspector.read(ctl, winner.kind);
                 state.lock().unwrap().circuits = Arc::new(list);
@@ -755,7 +808,7 @@ fn session(
                 }
                 ctl.query("SIGNAL NEWNYM")?;
                 note(state, cfg, "Exit preference changed for new circuits");
-                request = true;
+                request = Some(Check::Route);
             }
             _ => {}
         }
@@ -886,6 +939,40 @@ pub fn run(
                 break;
             }
         }
+    }
+}
+
+#[test]
+fn failed_manual_https_preserves_tcp_ping_and_connection() {
+    let mut s = Snapshot {
+        phase: Phase::Online,
+        ping_ms: Some(126),
+        measuring: true,
+        https_ms: Some(890),
+        ip: Some([192, 0, 2, 1].into()),
+        country: Some("DE".into()),
+        ..Default::default()
+    };
+    let result = s.https_failed(Check::Manual, true, io::Error::other("timeout"));
+    assert_eq!(result.unwrap(), None);
+    assert_eq!(s.phase, Phase::Online);
+    assert_eq!(s.ping_ms, Some(126));
+    assert!(!s.measuring && s.https_ms.is_none());
+    assert!(s.ip.is_none() && s.country.is_none());
+    assert!(!s.message.is_empty());
+}
+
+#[test]
+fn required_checks_still_retry_once_before_failure() {
+    for (phase, recovery) in [(Phase::Connecting, false), (Phase::Online, true)] {
+        let mut s = Snapshot {
+            phase,
+            ..Default::default()
+        };
+        let error = || io::Error::other("route failed");
+        let retry = s.https_failed(Check::Route, recovery, error()).unwrap();
+        assert_eq!(retry, Some(Check::Retry));
+        assert!(s.https_failed(Check::Retry, recovery, error()).is_err());
     }
 }
 
@@ -1128,7 +1215,7 @@ fn public_route() {
         if s.phase == Phase::Online {
             println!(
                 "Live Windows route: verified HTTPS through the selected route in {:?} ms",
-                s.ping_ms
+                s.https_ms
             );
             break true;
         }

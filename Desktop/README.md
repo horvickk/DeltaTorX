@@ -7,10 +7,10 @@ lists, downloads and Tor state. Opening a second copy brings the existing window
 
 ## Windows controls
 
-The minimize button and taskbar keep the window on the taskbar. To hide it,
-right-click the tray icon and choose **Hide to tray**. Click the icon to reopen
-the window. The tray menu also offers **Open DeltaTorX**, **Disconnect** and
-**Quit**. Closing the window with X quits the client.
+Minimize keeps the window on the taskbar. **X** hides it in the tray and
+leaves the connection running. Click the tray icon to reopen the window.
+Right-click for **Open DeltaTorX**, **Disconnect** or **Quit**. If Windows
+cannot register the tray icon, **X** exits the app so you can always reach it.
 
 **Settings → General → Launch at Windows sign-in** is optional. It starts
 the interface for the current user without connecting or requesting elevation.
@@ -58,12 +58,22 @@ helper asks before it restores access. Ending the helper itself, stopping the
 filtering service or rebooting removes the temporary rules. This is session
 protection, with no permanent changes to your firewall.
 
-**Test** measures an HTTPS request to check.torproject.org, including setup
-time. In Full tunnel it asks the virtual DNS server and connects through Wintun.
-Other modes use the local proxy. A connection without an extra relay must return
-a recognized Tor exit. The exit IP and country, if known, appear below the ring.
-A failed HTTPS check can also mean the check service is unavailable. The
-counters include Tor protocol traffic.
+### Connection checks
+
+**Test** repeats two measurements. A manual check can fail without disconnecting
+the current session. The counters include Tor protocol traffic.
+
+- **TCP PING** times a connection to `1.1.1.1:443` through the active Tor
+  socket and any configured second hop. It stops after a successful SOCKS5
+  reply. A refusal or timeout shows **N/A**. The ordinary Tor test matches
+  Android, but different circuits can have different latency. With an active
+  VPN Gate session, Android measures SSTP Echo and Windows measures TCP
+  through the chain.
+- **HTTPS** includes the full request to check.torproject.org. In Full
+  tunnel it uses virtual DNS and Wintun. Other modes use the local proxy.
+  The first check must pass before the app shows Connected or switches the
+  system proxy. Without a second hop the service must recognize a Tor exit.
+  The exit IP and country, if known, appear below the ring.
 
 ## Settings
 
@@ -110,8 +120,10 @@ counters include Tor protocol traffic.
   download an installer. The progress bar shows download and SHA-256 verification
   separately. You can cancel either stage. After 30 seconds without download
   progress, retry with the download button. The app checks the published size
-  and SHA-256 before saving the installer. Choose **Show installer**, close
-  the app and run the installer yourself. Windows executables are unsigned.
+  and SHA-256 before saving the installer. Choose **Show installer**, then
+  right-click the tray icon and select **Quit** before running setup. Saved
+  preferences stay in `%LOCALAPPDATA%\DeltaTorX\settings.json` when you update
+  under the same Windows account. Windows executables are unsigned.
 
 ## VPN Gate and circuit map
 
@@ -167,8 +179,8 @@ Inno Setup 6. Run these commands in PowerShell from Desktop.
     ./tools/stage.ps1
     $env:DELTATORX_TEST_ENGINES = (Resolve-Path dist/DeltaTorX/engines).Path
     cargo test --workspace --locked --release
-    ./tools/package.ps1 -Version 1.4.0
-    ./tools/smoke.ps1 -Version 1.4.0
+    ./tools/package.ps1 -Version 1.4.1
+    ./tools/smoke.ps1 -Version 1.4.1
 
 The package includes third-party notices and source for the standalone sing-box
 routing executable. The build verifies the pinned Tor and sing-box archives and

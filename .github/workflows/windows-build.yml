@@ -25,7 +25,7 @@ jobs:
   build:
     runs-on: windows-2022
     env:
-      DELTATORX_VERSION: ${{ inputs.version || '1.4.0' }}
+      DELTATORX_VERSION: ${{ inputs.version || '1.4.1' }}
     defaults:
       run:
         working-directory: Desktop
@@ -80,7 +80,7 @@ jobs:
 
       - name: Build installer and portable ZIP
         run: ./tools/package.ps1 -Version $env:DELTATORX_VERSION
-      - name: Verify install, offline startup and uninstall
+      - name: Verify install, settings retention on reinstall, offline startup and uninstall
         run: ./tools/smoke.ps1 -Version $env:DELTATORX_VERSION
       - uses: actions/upload-artifact@v4
         with:

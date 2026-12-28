@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 /// Target DNS never uses the PC's resolver. A listening local socket is not a successful ping.
 pub fn ping(port: u16, relay: Option<(&str, u16)>) -> io::Result<u64> {
     let start = Instant::now();
-    let mut pipe = local_proxy(port)?;
+    let mut pipe = local_proxy(port, Duration::from_secs(6))?;
     if let Some((host, port)) = relay {
         connect(&mut pipe, host, port)?;
     }
@@ -15,16 +15,16 @@ pub fn ping(port: u16, relay: Option<(&str, u16)>) -> io::Result<u64> {
     Ok(start.elapsed().as_millis() as u64)
 }
 
-fn local_proxy(port: u16) -> io::Result<TcpStream> {
+fn local_proxy(port: u16, read_timeout: Duration) -> io::Result<TcpStream> {
     let local = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let pipe = TcpStream::connect_timeout(&local, Duration::from_secs(2))?;
-    pipe.set_read_timeout(Some(Duration::from_secs(8)))?;
+    pipe.set_read_timeout(Some(read_timeout))?;
     pipe.set_write_timeout(Some(Duration::from_secs(3)))?;
     Ok(pipe)
 }
 
 pub(crate) fn connect_via_proxy(proxy: u16, host: &str, port: u16) -> io::Result<()> {
-    connect(&mut local_proxy(proxy)?, host, port)
+    connect(&mut local_proxy(proxy, Duration::from_secs(8))?, host, port)
 }
 
 fn connect(stream: &mut (impl Read + Write), host: &str, port: u16) -> io::Result<()> {
@@ -63,6 +63,9 @@ fn connect(stream: &mut (impl Read + Write), host: &str, port: u16) -> io::Resul
         3 => {
             let mut len = [0];
             stream.read_exact(&mut len)?;
+            if len[0] == 0 {
+                return Err(invalid("Empty SOCKS5 reply hostname."));
+            }
             len[0] as usize
         }
         _ => return Err(invalid("Malformed SOCKS5 reply.")),
@@ -74,7 +77,7 @@ fn connect(stream: &mut (impl Read + Write), host: &str, port: u16) -> io::Resul
 mod tests {
     use super::*;
     use std::{net::TcpListener, thread};
-    fn probe(code: u8, two: bool) -> io::Result<u64> {
+    fn probe(reply: &'static [u8], two: bool) -> io::Result<u64> {
         let proxy = TcpListener::bind("127.0.0.1:0")?;
         let port = proxy.local_addr()?.port();
         let server = thread::spawn(move || {
@@ -97,7 +100,7 @@ mod tests {
                 } else {
                     assert_eq!(request, [5, 1, 0, 1, 1, 1, 1, 1, 1, 187]);
                 }
-                client.write_all(&[5, code, 0, 3, 1, b'x', 0, 0]).unwrap();
+                client.write_all(reply).unwrap();
             }
         });
         let result = ping(port, two.then_some(("relay", 1080)));
@@ -106,11 +109,13 @@ mod tests {
     }
     #[test]
     fn connects_through_one_or_two_hops() {
-        probe(0, false).unwrap();
-        probe(0, true).unwrap();
+        probe(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0], false).unwrap();
+        probe(&[5, 0, 0, 3, 1, b'x', 0, 0], true).unwrap();
     }
     #[test]
-    fn rejected_destination_is_not_latency() {
-        assert!(probe(5, false).is_err());
+    fn rejected_truncated_and_empty_replies_are_not_latency() {
+        assert!(probe(&[5, 5, 0, 1, 0, 0, 0, 0, 0, 0], false).is_err());
+        assert!(probe(&[5, 0, 0, 1, 0, 0, 0, 0], false).is_err());
+        assert!(probe(&[5, 0, 0, 3, 0, 0, 0], false).is_err());
     }
 }

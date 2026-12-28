@@ -269,7 +269,7 @@ impl Maintenance {
                 self.info = match result {
                     Ok(path) => {
                         self.installer = Some(path);
-                        "SHA-256 verified. Close the app before installing.".into()
+                        "SHA-256 verified. Your saved settings are kept during updates.".into()
                     }
                     Err(e) => e.to_string(),
                 };
