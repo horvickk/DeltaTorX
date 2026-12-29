@@ -69,9 +69,10 @@ object ReleaseChecker {
             }
             val body = conn.inputStream.bufferedReader().use { it.readText() }
             val json = JSONObject(body)
-            val tag = json.optString("tag_name").trim().removePrefix("v")
-            val htmlUrl = json.optString("html_url").ifBlank { "$GITHUB_URL/releases/tag/$tag" }
-            val (name, url, size) = pickAsset(json, tag) ?: Triple("", "", 0L)
+            val releaseTag = json.optString("tag_name").trim()
+            val tag = releaseTag.removePrefix("v")
+            val htmlUrl = json.optString("html_url").ifBlank { "$GITHUB_URL/releases/tag/$releaseTag" }
+            val (name, url, size) = pickAsset(json, tag, Build.SUPPORTED_ABIS.toList()) ?: Triple("", "", 0L)
 
             val current = BuildConfig.VERSION_NAME.trim().removePrefix("v")
             val newer = tag.isNotEmpty() && name.isNotEmpty() && compareVersions(current, tag) < 0
@@ -151,25 +152,32 @@ object ReleaseChecker {
     }
 
     /** The APK for the first ABI this device supports, universal as fallback. */
-    private fun pickAsset(json: JSONObject, tag: String): Triple<String, String, Long>? {
+    internal fun pickAsset(
+        json: JSONObject,
+        version: String,
+        supportedAbis: List<String>
+    ): Triple<String, String, Long>? {
         val assets = json.optJSONArray("assets") ?: return null
         val apks = mutableMapOf<String, Pair<String, Long>>()
         for (i in 0 until assets.length()) {
             val asset = assets.optJSONObject(i) ?: continue
             val name = asset.optString("name")
             if (!name.endsWith(".apk")) continue
-            apks[name] = asset.optString("browser_download_url") to asset.optLong("size")
+            val url = asset.optString("browser_download_url")
+            if (url.isNotBlank()) apks[name] = url to asset.optLong("size")
         }
         // deltatorx- is the current name; deltator- is what v1.0.0 shipped as.
         val prefixes = listOf("deltatorx", "deltator")
-        for (abi in Build.SUPPORTED_ABIS.toList() + "universal") {
+        val tags = listOf("v$version", version)
+        for (abi in supportedAbis + "universal") {
             for (prefix in prefixes) {
-                val name = "$prefix-$tag-$abi.apk"
-                apks[name]?.let { (u, s) -> return Triple(name, u, s) }
+                for (tag in tags) {
+                    val name = "$prefix-$tag-$abi.apk"
+                    apks[name]?.let { (u, s) -> return Triple(name, u, s) }
+                }
             }
         }
-        val any = apks.entries.firstOrNull() ?: return null
-        return Triple(any.key, any.value.first, any.value.second)
+        return null
     }
 
     /** Called from the banner when a download failed, or when one never started. */

@@ -7,7 +7,12 @@ mod elevation;
 mod firewall;
 mod icon;
 mod maintenance;
+#[cfg(not(target_os = "linux"))]
 mod platform;
+#[cfg(target_os = "linux")]
+use deltatorx_linux as platform;
+#[cfg(target_os = "linux")]
+mod linux;
 mod view;
 
 use deltatorx_core::{self as core, Command, Profile, Snapshot};
@@ -68,6 +73,21 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
             args[1] == "--test-tunnel-worker",
         )?);
     }
+    #[cfg(target_os = "linux")]
+    if let Some(arg) = args.get(1) {
+        if matches!(
+            arg.as_str(),
+            "--on" | "--off" | "--status" | "--quit" | "--version" | "--help"
+        ) {
+            use std::os::unix::process::CommandExt;
+            return Err(
+                std::process::Command::new(platform::sibling("deltatorx-cli")?)
+                    .args(&args[1..])
+                    .exec()
+                    .into(),
+            );
+        }
+    }
     let test = args.iter().any(|a| a == "--self-test");
     let preview = args.iter().any(|a| a == "--preview");
     let idle_test = args.iter().any(|a| a == "--idle-check");
@@ -76,6 +96,9 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         platform::state_dir()?
     };
+    #[cfg(target_os = "linux")]
+    platform::private(&root)?;
+    #[cfg(not(target_os = "linux"))]
     fs::create_dir_all(&root)?;
     if test {
         let result = core::self_test(&platform::Platform, &engines()?, &root);
@@ -95,12 +118,22 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
         if e.kind() == io::ErrorKind::WouldBlock || e.raw_os_error() == Some(33) {
             #[cfg(windows)]
             desktop::show_existing();
+            #[cfg(target_os = "linux")]
+            linux::focus(&root);
             return Ok(());
         }
         return Err(e.into());
     }
+    #[cfg(not(target_os = "linux"))]
     platform::restore(&root)?;
     let path = root.join("settings.json");
+    #[cfg(target_os = "linux")]
+    let mut settings = if preview || idle_test {
+        Profile::default()
+    } else {
+        platform::profile(&root)?
+    };
+    #[cfg(not(target_os = "linux"))]
     let mut settings: Profile = fs::read(&path)
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -115,10 +148,23 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
     }
     let (tx, rx) = mpsc::channel::<Command>();
     let status = Arc::new(Mutex::new(Snapshot::default()));
-    let shared = status.clone();
-    let dir = root.clone();
-    let bin = engines()?;
-    let worker = std::thread::spawn(move || core::run(platform::Platform, bin, dir, rx, shared));
+    #[cfg(target_os = "linux")]
+    let connection = if preview || idle_test {
+        None
+    } else {
+        let Some(link) = linux::Connection::open(&root, &settings)? else {
+            return Ok(());
+        };
+        Some(link)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let worker = {
+        let shared = status.clone();
+        let dir = root.clone();
+        let bin = engines()?;
+        std::thread::spawn(move || core::run(platform::Platform, bin, dir, rx, shared))
+    };
+    #[allow(unused_mut)]
     let mut native = eframe::NativeOptions {
         viewport: eframe::egui::ViewportBuilder::default()
             .with_inner_size([850., 614.])
@@ -130,6 +176,7 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
             }),
         ..Default::default()
     };
+    #[cfg(not(target_os = "linux"))]
     if settings.economy {
         native.wgpu_options.desired_maximum_frame_latency = Some(1);
         if let eframe::egui_wgpu::WgpuSetup::CreateNew(device) = &mut native.wgpu_options.wgpu_setup
@@ -147,19 +194,27 @@ fn launch() -> Result<(), Box<dyn std::error::Error>> {
         "DeltaTorX",
         native,
         Box::new(move |cc| {
-            Ok(Box::new(view::App::new(
-                cc, settings, path, tx, status, preview, idle_test,
-            )))
+            #[allow(unused_mut)]
+            let mut app =
+                view::App::new(cc, settings, path, tx, status.clone(), preview, idle_test);
+            #[cfg(target_os = "linux")]
+            if let Some(link) = connection {
+                app.link = Some(link.attach(cc.egui_ctx.clone(), rx, status));
+            }
+            Ok(Box::new(app))
         }),
     );
     // run_native drops the UI sender on close. Wait for the worker's guards
     // before exiting so an active system proxy can be restored.
+    #[cfg(not(target_os = "linux"))]
     let joined = worker.join();
+    #[cfg(not(target_os = "linux"))]
     platform::restore(&root)?;
     drop(lock);
     if preview || idle_test {
         let _ = fs::remove_dir_all(root);
     }
+    #[cfg(not(target_os = "linux"))]
     if joined.is_err() {
         return Err("The connection worker stopped unexpectedly.".into());
     }

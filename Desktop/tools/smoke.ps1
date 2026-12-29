@@ -34,11 +34,11 @@ try {
     $target = "$temp/Installed copy"
     $first = "$base-setup.exe"
     $hosted = $env:RUNNER_ENVIRONMENT -eq 'github-hosted'
-    if ($hosted -and $Version -eq '1.4.1') {
+    if ($hosted -and $Version -eq '1.5.0') {
         # Exercise the actual upgrade from the previous published build.
-        $first = Join-Path $temp 'deltatorx-v1.4.0-windows-x64-setup.exe'
-        curl.exe -fsSL --proto '=https' --retry 3 --max-time 120 -o $first 'https://github.com/horvickk/DeltaTorX/releases/download/v1.4.0/deltatorx-v1.4.0-windows-x64-setup.exe'
-        if ($LASTEXITCODE -or (Get-FileHash $first).Hash -ne 'f12e7d9ceb4757709aadeb77a3f4597de1c5d7121dbe68d6fa05db6602a24525') {
+        $first = Join-Path $temp 'deltatorx-v1.4.1-windows-x64-setup.exe'
+        curl.exe -fsSL --proto '=https' --retry 3 --max-time 120 -o $first 'https://github.com/horvickk/DeltaTorX/releases/download/v1.4.1/deltatorx-v1.4.1-windows-x64-setup.exe'
+        if ($LASTEXITCODE -or (Get-FileHash $first).Hash -ne '66f93ecdf31baf84712335a98220e49ce45bfbff5c2820f5c71959527f92fa83') {
             throw 'Cannot verify the previous Windows installer'
         }
     }

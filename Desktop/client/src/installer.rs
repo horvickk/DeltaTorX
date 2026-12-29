@@ -36,11 +36,8 @@ pub struct Transfer {
 
 impl Transfer {
     pub(super) fn start(update: Update, root: PathBuf, port: Option<u16>) -> io::Result<Self> {
-        if !cfg!(windows) {
-            return Err(message("Windows installer only."));
-        }
         let tag = &update.tag;
-        let name = format!("deltatorx-{tag}-windows-x64-setup.exe");
+        let name = super::asset_name(tag);
         let mut cmd = request(port)?;
         cmd.args([
             "--location",

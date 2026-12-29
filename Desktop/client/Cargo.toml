@@ -10,9 +10,11 @@ deltatorx-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
 fs2 = "0.4"
-eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 sha2 = "0.10.9"
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "wgpu", "x11", "wayland"] }
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "=0.6.2"
@@ -22,3 +24,7 @@ windows-sys = { version = "=0.59.0", features = ["Win32_Foundation", "Win32_Netw
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+deltatorx-linux = { package = "deltatorx-cli", path = "../linux" }
+eframe = { version = "=0.31.1", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }

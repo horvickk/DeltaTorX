@@ -179,8 +179,8 @@ Inno Setup 6. Run these commands in PowerShell from Desktop.
     ./tools/stage.ps1
     $env:DELTATORX_TEST_ENGINES = (Resolve-Path dist/DeltaTorX/engines).Path
     cargo test --workspace --locked --release
-    ./tools/package.ps1 -Version 1.4.1
-    ./tools/smoke.ps1 -Version 1.4.1
+    ./tools/package.ps1 -Version 1.5.0
+    ./tools/smoke.ps1 -Version 1.5.0
 
 The package includes third-party notices and source for the standalone sing-box
 routing executable. The build verifies the pinned Tor and sing-box archives and
@@ -198,7 +198,7 @@ at revision ca96624a56bd078437bca8184e78163e5039ad19.
 The portable session manager, transport profiles, Tor control client and
 routing rules live in the core crate. Windows integration is behind the Host
 trait. On Linux, run cargo test --locked -p deltatorx-core from Desktop.
-There is no Linux package yet.
+See the [Linux guide](linux/README.md) for the shared GUI and standalone CLI.
 
 The Windows workflow uses an isolated Wintun subnet on a disposable runner.
 It tests the helper lifetime, DNS, HTTP and the installed and portable copies.

@@ -5,8 +5,8 @@ pub fn rgba() -> Vec<u8> {
             let (dx, dy) = (x as f32 - 31.5, y as f32 - 31.5);
             let d = (dx * dx + dy * dy).sqrt();
             let side = dx.abs() - (dy + 14.0) * 0.58;
-            let mark = (side.abs() < 2.4 && dy >= -16. && dy <= 11.)
-                || (dy >= 8. && dy <= 12. && dx.abs() <= 15.);
+            let mark = (side.abs() < 2.4 && (-16. ..=11.).contains(&dy))
+                || ((8. ..=12.).contains(&dy) && dx.abs() <= 15.);
             let px = if d > 31.5 {
                 [0, 0, 0, 0]
             } else if mark {

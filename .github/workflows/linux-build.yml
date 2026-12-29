@@ -1,0 +1,86 @@
+name: Build Linux
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'Desktop/**'
+      - '.github/workflows/linux-build.yml'
+      - 'Android/app/src/main/assets/bridges/**'
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64, os: ubuntu-22.04 }
+          - { arch: aarch64, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    env:
+      DELTATORX_VERSION: ${{ inputs.version || '1.5.0' }}
+    defaults:
+      run:
+        working-directory: Desktop
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.27.x'
+          cache-dependency-path: Desktop/gate/go.sum
+      - uses: actions/cache/restore@v4
+        id: rust-cache
+        with:
+          path: |
+            ~/.cargo/registry
+            Desktop/target
+          key: dt-linux-${{ matrix.arch }}-${{ hashFiles('Desktop/Cargo.lock') }}
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb xauth libgl1-mesa-dri libxkbcommon-x11-0 dbus-x11 nftables libglib2.0-bin gsettings-desktop-schemas libevent-dev
+          rustup default stable
+          cargo fmt --all -- --check
+      - name: Build and test both clients
+        run: |
+          cargo build --locked --release --workspace
+          cargo test --locked --release --workspace
+          dbus-run-session -- python3 tools/linux-smoke.py
+      - uses: actions/cache/save@v4
+        if: steps.rust-cache.outputs.cache-hit != 'true'
+        with:
+          path: |
+            ~/.cargo/registry
+            Desktop/target
+          key: ${{ steps.rust-cache.outputs.cache-primary-key }}
+      - name: Render the Linux interface without network access
+        run: |
+          LIBGL_ALWAYS_SOFTWARE=1 timeout 60s xvfb-run -a target/release/deltatorx --preview
+          test -s window.png
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-preview-${{ matrix.arch }}
+          path: Desktop/*.png
+          if-no-files-found: error
+      - name: Verify native engines, test offline and package
+        run: bash tools/linux-build.sh
+      - name: Exercise DNS and HTTP on a reserved subnet only
+        run: |
+          sudo env DTX_TEST_LINUX_TUN=1 dist/DeltaTorX/deltatorx --self-test
+      - name: Check full tunnel and Kill Switch inside an offline network namespace
+        run: sudo timeout 60s unshare --net python3 tools/linux-tunnel-smoke.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: deltatorx-linux-${{ matrix.arch }}
+          path: Desktop/dist/release/*.tar.gz
+          if-no-files-found: error
+          compression-level: 0

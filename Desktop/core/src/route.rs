@@ -5,6 +5,14 @@ use std::path::Path;
 
 use crate::{invalid, Split};
 
+pub const PRESETS:&[(&str,&str,&str)]=&[
+                            ("Russia","ru","geosite:category-ru geosite:category-gov-ru geosite:yandex geosite:vk geosite:mailru domain:su domain:xn--p1ai domain:xn--80adxhks domain:xn--p1acf domain:xn--d1acj3b domain:xn--80asehdb domain:xn--80aswg domain:xn--c1avg domain:xn--j1aef domain:moscow domain:tatar domain:yandex"),
+                            ("Belarus","by","domain:xn--90ais"),("Kazakhstan","kz","domain:xn--80ao21a"),
+                            ("Uzbekistan","uz",""),("Ukraine","ua","domain:xn--j1amh"),
+                            ("Iran","ir","geosite:category-ir domain:xn--mgba3a4f16a"),
+                            ("China","cn","geosite:cn geosite:geolocation-cn domain:xn--fiqs8s"),("Turkey","tr",""),("Turkmenistan","tm","")
+                        ];
+
 pub fn processes(cfg: &Profile) -> io::Result<Vec<String>> {
     let mut names = vec![];
     for name in cfg
@@ -14,13 +22,18 @@ pub fn processes(cfg: &Profile) -> io::Result<Vec<String>> {
         .filter(|s| !s.is_empty())
     {
         if name.len() > 200
-            || !name.to_ascii_lowercase().ends_with(".exe")
+            || (cfg!(windows) && !name.to_ascii_lowercase().ends_with(".exe"))
+            || matches!(name, "." | "..")
             || name
                 .chars()
                 .any(|c| c.is_control() || r"\/:*?<>|".contains(c))
             || names.len() >= 256
         {
-            return Err(invalid("Use one file name per line, such as firefox.exe."));
+            return Err(invalid(if cfg!(windows) {
+                "Use one file name per line, such as firefox.exe."
+            } else {
+                "Use one executable name per line, such as firefox."
+            }));
         }
         let escaped = name
             .chars()
@@ -32,7 +45,11 @@ pub fn processes(cfg: &Profile) -> io::Result<Vec<String>> {
                 }
             })
             .collect::<String>();
-        names.push(format!(r"(?i)(^|[\\/]){escaped}$"));
+        names.push(if cfg!(windows) {
+            format!(r"(?i)(^|[\\/]){escaped}$")
+        } else {
+            format!(r"(^|/){escaped}$")
+        });
     }
     Ok(names)
 }
@@ -146,11 +163,17 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
         outbounds.push(json!({"type":"direct","tag":"uplink","domain_resolver":"bootstrap"}));
     }
     if tun {
-        inbounds.push(json!({
+        let mut tunnel = json!({
             "type":"tun","tag":"tunnel","interface_name":"DeltaTorX",
             "address":["172.28.97.1/30","fd8a:9f05:79e::1/126"],
             "auto_route":true,"strict_route":true,"stack":"system","mtu":1400,"dns_mode":"hijack","dns_address":["172.28.97.2","fd8a:9f05:79e::2"]
-        }));
+        });
+        if cfg!(target_os = "linux") {
+            tunnel["stack"] = "gvisor".into();
+            tunnel["iproute2_table_index"] = 0x44_54_58.into();
+            tunnel["iproute2_rule_index"] = 8900.into();
+        }
+        inbounds.push(tunnel);
         let paths = [
             "tor/tor",
             "tor/pluggable_transports/lyrebird",
@@ -172,7 +195,11 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
                     }
                 })
                 .collect::<String>();
-            format!("(?i)^{escaped}$")
+            if cfg!(windows) {
+                format!("(?i)^{escaped}$")
+            } else {
+                format!("^{escaped}$")
+            }
         });
         // Only the bundled transport programs may leave via the physical interface.
         rules.push(
@@ -183,7 +210,7 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
             json!({"inbound":"tunnel","port":53,"action":"hijack-dns"}),
         );
         // The health probe must measure Tor even in an include-only profile.
-        rules.push(json!({"inbound":"tunnel","domain":"check.torproject.org","process_name":"curl.exe","network":"tcp","action":"route","outbound":last}));
+        rules.push(json!({"inbound":"tunnel","domain":"check.torproject.org","process_name":format!("curl{}",std::env::consts::EXE_SUFFIX),"network":"tcp","action":"route","outbound":last}));
         if cfg.split != Split::Off {
             let mut scope = json!({"process_path_regex":processes(cfg)?});
             if cfg.split == Split::Only {
@@ -219,8 +246,13 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
         // A/AAAA answers are synthetic. Restore the original hostname on the
         // TCP flow and let the final SOCKS peer resolve it. Only the explicit
         // direct outbound resolves names using the physical interface.
+        let mapped_v4 = if tun && cfg!(target_os = "linux") {
+            "198.19.0.0/16"
+        } else {
+            "198.18.0.0/15"
+        };
         data["dns"] = json!({"servers":[{
-            "type":"fakeip","tag":"mapped","inet4_range":"198.18.0.0/15","inet6_range":"2001:2::/48"
+            "type":"fakeip","tag":"mapped","inet4_range":mapped_v4,"inet6_range":"2001:2::/48"
         },{
             "type":"https","tag":"bootstrap","server":"1.1.1.1","path":"/dns-query",
             "tls":{"enabled":true,"server_name":"cloudflare-dns.com"}
@@ -261,6 +293,21 @@ mod tests {
         }
     }
     #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_tunnel_keeps_clear_of_default_vpn_routes() {
+        let cfg = Profile {
+            mode: Mode::Tunnel,
+            ..Default::default()
+        };
+        let v = configuration(&cfg, 9191, Path::new("/engine")).unwrap();
+        let tun = &v["inbounds"][1];
+        assert_eq!(tun["stack"], "gvisor");
+        assert_eq!(tun["iproute2_table_index"], 0x44_54_58);
+        assert_eq!(tun["iproute2_rule_index"], 8900);
+        assert_eq!(v["dns"]["servers"][0]["inet4_range"], "198.19.0.0/16");
+    }
+
+    #[test]
     fn tunnel_and_dns_use_the_extra_hop() {
         let cfg = Profile {
             mode: Mode::Tunnel,
@@ -298,5 +345,30 @@ mod tests {
             cfg.routes = bad.into();
             assert!(cfg.validate().is_err());
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn linux_executables_use_exact_case_and_path_boundaries() {
+    let mut p = Profile {
+        mode: Mode::Tunnel,
+        split: Split::Only,
+        processes: "firefox\nMy.App+".into(),
+        ..Default::default()
+    };
+    assert_eq!(
+        processes(&p).unwrap(),
+        [r"(^|/)firefox$", r"(^|/)My\.App\+$"]
+    );
+    let cfg = configuration(&p, 9191, Path::new("/opt/Apps (test)")).unwrap();
+    assert_eq!(cfg["route"]["rules"][2]["process_name"], "curl");
+    assert_eq!(
+        cfg["route"]["rules"][1]["process_path_regex"][0],
+        r"^/opt/Apps \(test\)/tor/tor$"
+    );
+    for invalid in ["/usr/bin/firefox", "fire*", ".."] {
+        p.processes = invalid.into();
+        assert!(p.validate().is_err());
     }
 }

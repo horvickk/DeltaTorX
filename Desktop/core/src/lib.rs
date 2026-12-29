@@ -2,6 +2,7 @@
 pub mod bridges;
 mod circuit;
 mod control;
+pub mod downloads;
 pub mod gate;
 pub use circuit::{Circuit, Hop};
 mod loopback;
@@ -13,7 +14,7 @@ mod socks;
 mod tunnel;
 
 pub use profile::{Mode, Profile, Split, Transport, DEFAULT_TORRC};
-pub use route::configuration as route_config;
+pub use route::{configuration as route_config, PRESETS};
 pub use session::{run, self_test, Command, Host, Phase, Snapshot};
 pub use socks::ping;
 

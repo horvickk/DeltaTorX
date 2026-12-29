@@ -4,14 +4,14 @@ use crate::{control::Control, Transport};
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Hop {
     pub name: String,
     pub ip: Option<IpAddr>,
     pub country: Option<String>,
     pub id: String,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Circuit {
     pub number: u32,
     pub streams: usize,

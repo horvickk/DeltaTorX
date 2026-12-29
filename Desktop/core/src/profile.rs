@@ -85,7 +85,7 @@ pub enum Split {
     Only,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
     pub mode: Mode,
@@ -114,7 +114,11 @@ pub struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Self {
-            mode: Mode::System,
+            mode: if cfg!(target_os = "linux") {
+                Mode::Socks
+            } else {
+                Mode::System
+            },
             transport: Transport::Auto,
             port: 9050,
             exit: String::new(),
