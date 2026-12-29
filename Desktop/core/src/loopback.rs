@@ -2,7 +2,7 @@
 //! destination is contacted. A local SOCKS peer stands in for the Tor circuit.
 use crate::invalid;
 use std::io::{self, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -59,20 +59,20 @@ fn handshake(pipe: &mut TcpStream, target: &[u8]) -> io::Result<()> {
 }
 
 pub fn verify(port: u16, listener: TcpListener, chain: bool) -> io::Result<()> {
-    let client = TcpStream::connect(("127.0.0.1", port))?;
-    check(client, listener, chain, "http://probe.invalid/check")
+    let dest = (Ipv4Addr::LOCALHOST, port).into();
+    check(dest, listener, chain, "http://probe.invalid/check")
 }
 
 pub fn tun(listener: TcpListener) -> io::Result<()> {
     let ip = crate::tunnel::resolve("probe.invalid")?;
-    let client = TcpStream::connect_timeout(&(ip, 80).into(), Duration::from_secs(5))?;
-    check(client, listener, false, "/check")?;
+    check((ip, 80).into(), listener, false, "/check")?;
     println!("TUN DNS to virtual address to HTTP through SOCKS5 passed.");
     Ok(())
 }
 
-fn check(mut client: TcpStream, listener: TcpListener, chain: bool, path: &str) -> io::Result<()> {
+fn check(dest: SocketAddr, listener: TcpListener, chain: bool, path: &str) -> io::Result<()> {
     let mock = thread::spawn(move || peer(listener, chain));
+    let mut client = TcpStream::connect_timeout(&dest, Duration::from_secs(5))?;
     client.set_read_timeout(Some(Duration::from_secs(8)))?;
     write!(
         client,

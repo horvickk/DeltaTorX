@@ -73,6 +73,11 @@ other routing or transport changes.
   applies. Use Linux executable names such as firefox for app selection.
   Process detection depends on /proc visibility. Excluded applications and
   bypass rules can expose the normal network address.
+  The bundled gVisor stack handles TCP without requiring an inbound firewall
+  exception for DeltaTorX. The tunnel uses routing table 4478040, rule priorities
+  starting at 8900 and synthetic IPv4 addresses in `198.19.0.0/16`. These rules
+  take priority over VPN rules starting at 9000. Running two tunnels does
+  not guarantee that Tor connects through the other VPN.
 - **Kill Switch** requires nftables and full tunnel without exclusions or
   bypass rules. Its temporary inet table affects the host, including other
   users and remote administration. Avoid using it over SSH. It allows the

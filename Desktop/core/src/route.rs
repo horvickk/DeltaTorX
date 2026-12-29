@@ -163,11 +163,17 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
         outbounds.push(json!({"type":"direct","tag":"uplink","domain_resolver":"bootstrap"}));
     }
     if tun {
-        inbounds.push(json!({
+        let mut tunnel = json!({
             "type":"tun","tag":"tunnel","interface_name":"DeltaTorX",
             "address":["172.28.97.1/30","fd8a:9f05:79e::1/126"],
             "auto_route":true,"strict_route":true,"stack":"system","mtu":1400,"dns_mode":"hijack","dns_address":["172.28.97.2","fd8a:9f05:79e::2"]
-        }));
+        });
+        if cfg!(target_os = "linux") {
+            tunnel["stack"] = "gvisor".into();
+            tunnel["iproute2_table_index"] = 0x44_54_58.into();
+            tunnel["iproute2_rule_index"] = 8900.into();
+        }
+        inbounds.push(tunnel);
         let paths = [
             "tor/tor",
             "tor/pluggable_transports/lyrebird",
@@ -240,8 +246,13 @@ pub fn configuration(cfg: &Profile, tor_port: u16, engines: &Path) -> io::Result
         // A/AAAA answers are synthetic. Restore the original hostname on the
         // TCP flow and let the final SOCKS peer resolve it. Only the explicit
         // direct outbound resolves names using the physical interface.
+        let mapped_v4 = if tun && cfg!(target_os = "linux") {
+            "198.19.0.0/16"
+        } else {
+            "198.18.0.0/15"
+        };
         data["dns"] = json!({"servers":[{
-            "type":"fakeip","tag":"mapped","inet4_range":"198.18.0.0/15","inet6_range":"2001:2::/48"
+            "type":"fakeip","tag":"mapped","inet4_range":mapped_v4,"inet6_range":"2001:2::/48"
         },{
             "type":"https","tag":"bootstrap","server":"1.1.1.1","path":"/dns-query",
             "tls":{"enabled":true,"server_name":"cloudflare-dns.com"}
@@ -281,6 +292,21 @@ mod tests {
             assert!(v["dns"].is_null());
         }
     }
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn linux_tunnel_keeps_clear_of_default_vpn_routes() {
+        let cfg = Profile {
+            mode: Mode::Tunnel,
+            ..Default::default()
+        };
+        let v = configuration(&cfg, 9191, Path::new("/engine")).unwrap();
+        let tun = &v["inbounds"][1];
+        assert_eq!(tun["stack"], "gvisor");
+        assert_eq!(tun["iproute2_table_index"], 0x44_54_58);
+        assert_eq!(tun["iproute2_rule_index"], 8900);
+        assert_eq!(v["dns"]["servers"][0]["inet4_range"], "198.19.0.0/16");
+    }
+
     #[test]
     fn tunnel_and_dns_use_the_extra_hop() {
         let cfg = Profile {
