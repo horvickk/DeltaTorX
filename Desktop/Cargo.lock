@@ -462,7 +462,7 @@ checksum = "f27ae1dd37df86211c42e150270f82743308803d90a6f6e6651cd730d5e1732f"
 
 [[package]]
 name = "deltatorx"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "deltatorx-cli",
  "deltatorx-core",
@@ -480,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "deltatorx-cli"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "deltatorx-core",
  "fs2",
@@ -493,7 +493,7 @@ dependencies = [
 
 [[package]]
 name = "deltatorx-core"
-version = "1.4.1"
+version = "1.5.0"
 dependencies = [
  "serde",
  "serde_json",

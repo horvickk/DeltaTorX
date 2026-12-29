@@ -179,8 +179,8 @@ Inno Setup 6. Run these commands in PowerShell from Desktop.
     ./tools/stage.ps1
     $env:DELTATORX_TEST_ENGINES = (Resolve-Path dist/DeltaTorX/engines).Path
     cargo test --workspace --locked --release
-    ./tools/package.ps1 -Version 1.4.1
-    ./tools/smoke.ps1 -Version 1.4.1
+    ./tools/package.ps1 -Version 1.5.0
+    ./tools/smoke.ps1 -Version 1.5.0
 
 The package includes third-party notices and source for the standalone sing-box
 routing executable. The build verifies the pinned Tor and sing-box archives and

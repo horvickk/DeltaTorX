@@ -1,7 +1,7 @@
 # DeltaTorX
 
-DeltaTorX runs on **Android**, **Windows x64** and **Linux**. Get the installer, portable
-ZIP or Android APK from [Releases](https://github.com/horvickk/DeltaTorX/releases/latest).
+DeltaTorX runs on **Android**, **Windows x64** and **Linux**. Download the
+[latest release](https://github.com/horvickk/DeltaTorX/releases/latest) for your platform.
 
 ## Linux desktop and CLI
 
@@ -21,7 +21,7 @@ tunnel. Full tunnel requests Windows permission for a separate helper and
 checks an HTTPS connection through the virtual adapter. Press Test to
 repeat the check. Economy mode limits automatic selection to two Tor clients.
 
-**Windows 1.4.1** shows **TCP PING** and **HTTPS** separately. Ordinary Tor
+The Windows app shows **TCP PING** and **HTTPS** separately. Ordinary Tor
 connections use the same ping destination as Android. Minimize keeps the app
 on the taskbar. **X** hides the window in the tray and keeps the connection
 running. Right-click the tray icon and choose **Quit** to exit.
@@ -149,11 +149,13 @@ Grab the asset you need from the
 
 | Asset | Use it on | Size |
 |---|---|---|
+| `deltatorx-vX.Y.Z-linux-x86_64.tar.gz` | Linux x86_64, desktop and CLI | see release |
+| `deltatorx-vX.Y.Z-linux-aarch64.tar.gz` | Linux ARM64, desktop and CLI | see release |
 | `deltatorx-vX.Y.Z-windows-x64-setup.exe` | Windows 10 2004+ or Windows 11 x64, per-user installation | see release |
 | `deltatorx-vX.Y.Z-windows-x64-portable.zip` | Windows x64, extract and open DeltaTorX.exe | see release |
 | `deltatorx-vX.Y.Z-arm64-v8a.apk` | almost every phone and tablet made in the last decade | ~22 MB |
 | `deltatorx-vX.Y.Z-armeabi-v7a.apk` | 32-bit ARM devices | ~22 MB |
-| `deltatorx-vX.Y.Z-universal.apk` | anything else, carries every ABI | ~38 MB |
+| `deltatorx-vX.Y.Z-universal.apk` | Android if you are unsure which ARM build to use | ~38 MB |
 
 The Android app requires Android 7.0 (API 24) or newer. `x86` Android payloads
 only contain the tunnel component, so the app is meant for real ARM devices, not emulators.
@@ -297,7 +299,8 @@ keystore.
 | `android-build.yml` | push to `main`/`android`/`test`, Android PR, manual | unit tests, debug APK, sources and native symbols as artifacts |
 | `tor-arm64.yml` | manual | rebuild the ARM64 core as a reviewable artifact |
 | `windows-build.yml` | Windows branch, desktop PR, manual or release | Rust tests on Linux and Windows, installer, portable ZIP and offline package checks |
-| `release.yml` | tag `v*`, manual with a tag input or explicit release commit | verified Android and Windows packages, SHA-256 checksums and GitHub release |
+| `linux-build.yml` | desktop PR, manual or release | x86_64 and ARM64 builds, CLI and tunnel tests, desktop preview and archives |
+| `release.yml` | tag `v*`, manual with a tag input or explicit release commit | verified Android, Windows and Linux packages, SHA-256 checksums and GitHub release |
 
 A release from a merge requires both a commit subject of exactly
 `[release] vX.Y.Z` on `main` and a change to the versioned release notes
