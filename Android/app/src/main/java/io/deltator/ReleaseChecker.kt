@@ -1,429 +1,255 @@
 package io.deltator
 
-import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageInstaller
-import android.net.Uri
 import android.os.Build
-import android.provider.Settings
-import androidx.core.app.NotificationCompat
+import android.os.SystemClock
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
 import io.deltator.util.AppLog as Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.TimeUnit
 
-/**
- * Checks GitHub for a newer DeltaTor release and takes the update the rest of
- * the way instead of only pointing at the release page: the APK matching this
- * device's ABI is downloaded into the private updates folder while the in-app
- * banner shows the progress, and the finished file is handed to the system
- * installer -- on the tap after the download, and by itself on every later
- * launch while the file is still there.
- */
-object ReleaseChecker {
+/** One writer for foreground checks, background checks and retries. No activity is retained. */
+internal object ReleaseChecker {
     private const val TAG = "ReleaseChecker"
-    private const val REPO = "horvickk/DeltaTorX"
     private const val API_LATEST = "https://api.github.com/repos/$REPO/releases/latest"
-    private const val GITHUB_URL = "https://github.com/$REPO"
-    private const val UPDATES_DIR = "updates"
-
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var downloadJob: Job? = null
-    private var apkUrl = ""
-    private var apkSize = 0L
-    private var apkFile: File? = null
-    private var apkTag = ""
+    private val transfer = Mutex()
+    private val updates = MutableStateFlow(UpdateState(checking = true))
+    val state = updates.asStateFlow()
+    private var restored = false
+    private var checkedAt: Long? = null
 
-    fun openInBrowser(context: Context, url: String) {
-        try {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url.ifBlank { GITHUB_URL }))
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not open browser: ${e.message}")
-        }
+    private fun store(context: Context) = ReleaseStore(
+        File(context.filesDir, "updates"), BuildConfig.VERSION_NAME, Build.SUPPORTED_ABIS.toList()
+    )
+
+    fun refresh(context: Context, force: Boolean = false) {
+        val app = context.applicationContext
+        scope.launch { check(app, force) }
     }
 
-    suspend fun check(context: Context): Boolean = withContext(Dispatchers.IO) {
+    suspend fun check(context: Context, force: Boolean): Boolean = withContext(Dispatchers.IO) {
+        if (!transfer.tryLock()) return@withContext true
         try {
-            val conn = URL(API_LATEST).openConnection() as HttpURLConnection
-            conn.connectTimeout = 8000
-            conn.readTimeout = 8000
-            conn.requestMethod = "GET"
-            conn.setRequestProperty("User-Agent", "DeltaTorX-Android")
-            val code = conn.responseCode
-            if (code != 200) {
-                Log.w(TAG, "Update check HTTP $code")
-                AppState.updateRelease { it.copy(checking = false) }
-                return@withContext false
-            }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val json = JSONObject(body)
-            val releaseTag = json.optString("tag_name").trim()
-            val tag = releaseTag.removePrefix("v")
-            val htmlUrl = json.optString("html_url").ifBlank { "$GITHUB_URL/releases/tag/$releaseTag" }
-            val (name, url, size) = pickAsset(json, tag, Build.SUPPORTED_ABIS.toList()) ?: Triple("", "", 0L)
-
-            val current = BuildConfig.VERSION_NAME.trim().removePrefix("v")
-            val newer = tag.isNotEmpty() && name.isNotEmpty() && compareVersions(current, tag) < 0
-            Log.i(TAG, "Latest release: $tag (current $current, newer=$newer, apk=$name)")
-
-            if (!newer) {
-                AppState.updateRelease {
-                    it.copy(
-                        checking = false,
-                        latestVersion = tag,
-                        latestUrl = htmlUrl,
-                        newer = false,
-                        phase = "idle",
-                        bytes = 0L,
-                        totalBytes = 0L,
-                        autoPrompt = false,
-                        lastError = ""
-                    )
+            val store = store(context)
+            if (!restored) {
+                val cached = runCatching { store.restore() }.onFailure {
+                    Log.w(TAG, "Cannot read pending release: ${it.message}")
+                }.getOrNull()
+                store.prune(cached)
+                if (cached != null) {
+                    // This is independent of GitHub. A cold notification tap must work offline.
+                    if (runCatching { cached.isComplete(store.apk(cached)) }.getOrDefault(false)) {
+                        updates.value = UpdateState(cached, UpdatePhase.READY)
+                    } else {
+                        updates.value = UpdateState(cached, UpdatePhase.FAILED, error = "Download interrupted.")
+                    }
+                } else {
+                    UpdateNotifications.clear(context)
                 }
-                // Whatever an earlier run downloaded is either installed now or
-                // superseded; nothing else ever reads this folder.
-                pruneUpdates(context, keep = null)
+                restored = true
+            }
+            val current = state.value
+            if (current.phase == UpdatePhase.INSTALLING) return@withContext true
+            if (current.needsAttention) UpdateNotifications.show(context, current, reminder = true)
+            if (!force && checkedAt?.let { SystemClock.elapsedRealtime() - it < 300_000 } == true) {
                 return@withContext true
             }
 
-            apkUrl = url
-            apkSize = size
-            apkTag = tag
-            val dir = File(context.filesDir, UPDATES_DIR)
-            dir.mkdirs()
-            val file = File(dir, name)
-            apkFile = file
-            // A partial file from a run that was killed mid-download is never
-            // installable, and the download below overwrites it anyway.
-            File(dir, "$name.part").delete()
-
-            if (file.exists() && (size <= 0L || file.length() == size)) {
-                // Downloaded in an earlier run: straight to the install dialog.
-                AppState.updateRelease {
-                    it.copy(
-                        checking = false,
-                        latestVersion = tag,
-                        latestUrl = htmlUrl,
-                        newer = true,
-                        phase = "ready",
-                        bytes = file.length(),
-                        totalBytes = file.length(),
-                        autoPrompt = true,
-                        lastError = ""
-                    )
-                }
-                notifyReady(context, tag)
-                Log.i(TAG, "Update apk already on disk: ${file.name}")
-                return@withContext true
+            updates.update { it.copy(checking = true, checkError = "") }
+            val latest = latestRelease()
+            checkedAt = SystemClock.elapsedRealtime()
+            val active = state.value
+            val pending = active.release
+            // A delayed API response cannot undo an install request or replace a newer download.
+            if (active.phase == UpdatePhase.INSTALLING || latest == null) return@withContext true
+            if (pending != null) {
+                val order = ReleaseCatalog.compareVersions(latest.version, pending.version)
+                if (order < 0 || (order == 0 && active.phase == UpdatePhase.READY &&
+                        latest.name == pending.name && latest.sha256 == pending.sha256)) return@withContext true
             }
-
-            AppState.updateRelease {
-                it.copy(
-                    checking = false,
-                    latestVersion = tag,
-                    latestUrl = htmlUrl,
-                    newer = true,
-                    phase = "downloading",
-                    bytes = 0L,
-                    totalBytes = size,
-                    autoPrompt = false,
-                    lastError = ""
-                )
-            }
-            startDownload(context)
-            true
+            val next = UpdateState(latest, UpdatePhase.DOWNLOADING, total = latest.size)
+            if (!updates.compareAndSet(active, next)) return@withContext true
+            download(context, store, latest)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "Update check failed: ${e.message}")
-            AppState.updateRelease { it.copy(checking = false) }
+            updates.update { it.copy(checkError = "Check failed: ${e.message ?: "connection unavailable"}") }
             false
+        } finally {
+            updates.update { it.copy(checking = false) }
+            transfer.unlock()
         }
     }
 
-    /** The APK for the first ABI this device supports, universal as fallback. */
-    internal fun pickAsset(
-        json: JSONObject,
-        version: String,
-        supportedAbis: List<String>
-    ): Triple<String, String, Long>? {
-        val assets = json.optJSONArray("assets") ?: return null
-        val apks = mutableMapOf<String, Pair<String, Long>>()
-        for (i in 0 until assets.length()) {
-            val asset = assets.optJSONObject(i) ?: continue
-            val name = asset.optString("name")
-            if (!name.endsWith(".apk")) continue
-            val url = asset.optString("browser_download_url")
-            if (url.isNotBlank()) apks[name] = url to asset.optLong("size")
-        }
-        // deltatorx- is the current name; deltator- is what v1.0.0 shipped as.
-        val prefixes = listOf("deltatorx", "deltator")
-        val tags = listOf("v$version", version)
-        for (abi in supportedAbis + "universal") {
-            for (prefix in prefixes) {
-                for (tag in tags) {
-                    val name = "$prefix-$tag-$abi.apk"
-                    apks[name]?.let { (u, s) -> return Triple(name, u, s) }
-                }
+    fun retry(context: Context) {
+        val app = context.applicationContext
+        val release = state.value.release ?: return
+        scope.launch {
+            transfer.withLock {
+                val active = state.value
+                if (active.phase != UpdatePhase.FAILED || active.release != release) return@launch
+                updates.value = UpdateState(release, UpdatePhase.DOWNLOADING, total = release.size)
+                download(app, store(app), release)
             }
         }
-        return null
     }
 
-    /** Called from the banner when a download failed, or when one never started. */
-    fun retryDownload(context: Context) {
-        if (apkUrl.isNotEmpty()) startDownload(context)
-    }
-
-    /** Called from the banner and the notification once the file is complete. */
-    fun installLatest(context: Context) {
-        val file = apkFile ?: return
-        if (!file.exists() || file.length() == 0L) {
-            val msg = "The downloaded file is gone \u00b7 tap to download it again."
-            AppState.updateRelease { it.copy(phase = "error", lastError = msg) }
-            notifyError(context, apkTag, msg)
-            return
-        }
-        // PackageInstaller would raise its own "install unknown apps" dialog
-        // at commit() time, which is jarring and easy to dismiss by accident.
-        // Catch it one step earlier instead and let the caller guide the user
-        // through Settings explicitly, rather than yanking them out of the app
-        // without warning.
-        if (!canInstall(context)) {
-            val msg = "Allow installing from this source for DeltaTorX, then try again."
-            AppState.updateRelease { it.copy(lastError = msg) }
-            notifyError(context, apkTag, msg)
-            return
-        }
-        // PackageInstaller is the same session API adb install and the Play
-        // Store use: it talks straight to the system service, so it does not
-        // depend on any activity being registered to handle an ACTION_VIEW
-        // intent, and it is the system itself that raises the install
-        // confirmation -- this code no longer has to guess at that.
-        try {
-            val installer = context.packageManager.packageInstaller
-            val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL)
-            val sessionId = installer.createSession(params)
-            installer.openSession(sessionId).use { session ->
-                session.openWrite("DeltaTorX", 0, file.length()).use { out ->
-                    file.inputStream().use { input -> input.copyTo(out) }
-                    session.fsync(out)
-                }
-                val intent = Intent(context, InstallResultReceiver::class.java)
-                val pendingIntent = PendingIntent.getBroadcast(
-                    context,
-                    sessionId,
-                    intent,
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-                )
-                session.commit(pendingIntent.intentSender)
+    private fun latestRelease(): ReleaseAsset? {
+        val installed = BuildConfig.VERSION_NAME
+        val abis = Build.SUPPORTED_ABIS.toList()
+        return try {
+            get(API_LATEST, 8_000) { connection ->
+                val body = connection.inputStream.bufferedReader().use { it.readText() }
+                ReleaseCatalog.newer(JSONObject(body), installed, abis)
             }
-            AppState.updateRelease { it.copy(lastError = "") }
-            Log.i(TAG, "Install session $sessionId committed")
         } catch (e: Exception) {
-            Log.w(TAG, "Install session failed: ${e.message}")
-            val msg = "Could not start the installer: ${e.message}"
-            AppState.updateRelease { it.copy(lastError = msg) }
-            notifyError(context, apkTag, msg)
+            if (e is CancellationException) throw e
+            Log.w(TAG, "Release API unavailable, checking published APK checksums: ${e.message}")
+            get("$RELEASES/latest/download/SHA256SUMS.txt", 10_000) { connection ->
+                val checksums = connection.inputStream.bufferedReader().use { it.readText() }
+                ReleaseCatalog.fromChecksums(checksums, installed, abis)
+            }
         }
     }
 
-    /** Whether the system will let this app hand an APK to the installer at all. */
-    fun canInstall(context: Context): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.O ||
-            context.packageManager.canRequestPackageInstalls()
-
-    /** This package's own "Install unknown apps" switch in Settings. */
-    fun openUnknownSources(context: Context) {
+    private suspend fun download(context: Context, store: ReleaseStore, asset: ReleaseAsset): Boolean {
+        val file = store.apk(asset)
+        val part = File(store.directory, "${asset.name}.part")
         try {
-            context.startActivity(
-                Intent(
-                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    Uri.parse("package:${context.packageName}")
-                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            )
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not open unknown-sources settings: ${e.message}")
-        }
-    }
-
-    private fun startDownload(context: Context) {
-        if (downloadJob?.isActive == true) return
-        val url = apkUrl
-        val file = apkFile
-        if (url.isEmpty() || file == null) return
-
-        downloadJob = scope.launch {
-            val part = File(file.parentFile, "${file.name}.part")
-            try {
-                val conn = URL(url).openConnection() as HttpURLConnection
-                conn.connectTimeout = 15_000
-                conn.readTimeout = 30_000
-                conn.connect()
-                if (conn.responseCode != 200) throw IOException("HTTP ${conn.responseCode}")
-                val total = if (apkSize > 0L) apkSize else conn.contentLengthLong
-                part.parentFile?.mkdirs()
+            store.save(asset)
+            store.prune(asset)
+            UpdateNotifications.show(context, state.value)
+            get(asset.url, 30_000) { conn ->
+                val total = asset.size.takeIf { it > 0 } ?: conn.contentLengthLong
+                val buffer = ByteArray(64 * 1024)
                 var done = 0L
                 var lastPost = 0L
                 conn.inputStream.use { input ->
                     part.outputStream().use { out ->
-                        val buf = ByteArray(64 * 1024)
                         while (true) {
-                            val n = input.read(buf)
+                            currentCoroutineContext().ensureActive()
+                            val n = input.read(buffer)
                             if (n < 0) break
-                            out.write(buf, 0, n)
                             done += n
-                            val now = System.currentTimeMillis()
-                            if (now - lastPost >= 250) {
+                            if (total > 0 && done > total) throw IOException("APK larger than expected")
+                            out.write(buffer, 0, n)
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastPost >= 500) {
                                 lastPost = now
-                                publishProgress(context, done, total)
+                                updates.update { it.copy(bytes = done, total = total) }
+                                UpdateNotifications.show(context, state.value)
                             }
                         }
-                        out.flush()
                     }
                 }
-                if (total > 0L && part.length() != total) {
-                    throw IOException("got ${part.length()} of $total bytes")
-                }
-                file.delete()
-                if (!part.renameTo(file)) throw IOException("could not move download into place")
-
-                publishProgress(context, file.length(), file.length())
-                AppState.updateRelease { it.copy(phase = "ready", autoPrompt = false) }
-                notifyReady(context, apkTag)
-                pruneUpdates(context, keep = file)
-                Log.i(TAG, "Update apk downloaded: ${file.name} (${file.length()} bytes)")
-            } catch (e: Exception) {
-                part.delete()
-                Log.w(TAG, "Update download failed: ${e.message}")
-                val msg = "Download failed \u00b7 open the app to retry."
-                AppState.updateRelease { it.copy(phase = "error", lastError = msg) }
-                notifyError(context, apkTag, msg)
+                if (total > 0 && done != total) throw IOException("Incomplete APK")
             }
-        }
-    }
-
-    private fun publishProgress(context: Context, bytes: Long, total: Long) {
-        AppState.updateRelease { it.copy(bytes = bytes, totalBytes = total) }
-        val pct = if (total > 0L) (bytes * 100 / total).toInt().coerceIn(0, 100) else -1
-        post(
-            context,
-            NotificationCompat.Builder(context, TorVpnService.CHANNEL_UPDATES)
-                .setSmallIcon(R.drawable.ic_tor)
-                .setContentTitle("DeltaTorX $apkTag downloading")
-                .setContentText(if (pct >= 0) "$pct% downloaded" else "Downloading update\u2026")
-                .setProgress(if (total > 0L) 100 else 0, pct.coerceAtLeast(0), total <= 0L)
-                .setContentIntent(openAppIntent(context))
-                .setOnlyAlertOnce(true)
-                .setOngoing(true)
-                .setPriority(NotificationCompat.PRIORITY_LOW)
-                .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-        )
-    }
-
-    private fun notifyReady(context: Context, version: String) {
-        // The tap starts a PackageInstaller session directly, so it does not
-        // need an activity to "handle" an install intent -- that resolution is
-        // what failed outright on stripped-down images with no package
-        // installer app registered for ACTION_VIEW.
-        val tap = PendingIntent.getBroadcast(
-            context,
-            41,
-            Intent(context, InstallTriggerReceiver::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        post(
-            context,
-            NotificationCompat.Builder(context, TorVpnService.CHANNEL_UPDATES)
-                .setSmallIcon(R.drawable.ic_tor)
-                .setContentTitle("DeltaTorX $version ready")
-                .setContentText("Tap to install the new version.")
-                .setContentIntent(tap)
-                .setAutoCancel(true)
-                .setCategory(NotificationCompat.CATEGORY_RECOMMENDATION)
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-        )
-    }
-
-    private fun notifyError(context: Context, version: String, text: String) {
-        post(
-            context,
-            NotificationCompat.Builder(context, TorVpnService.CHANNEL_UPDATES)
-                .setSmallIcon(R.drawable.ic_tor)
-                .setContentTitle("DeltaTorX $version update")
-                .setContentText(text)
-                .setContentIntent(openAppIntent(context))
-                .setAutoCancel(true)
-                .setCategory(NotificationCompat.CATEGORY_ERROR)
-                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-        )
-    }
-
-    private fun openAppIntent(context: Context): PendingIntent = PendingIntent.getActivity(
-        context,
-        42,
-        Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-    )
-
-    private fun post(context: Context, builder: NotificationCompat.Builder) {
-        try {
-            context.getSystemService(NotificationManager::class.java).notify(NOTIFICATION_UPDATE_ID, builder.build())
+            if (!asset.isComplete(part)) throw IOException("APK verification failed")
+            if (!part.renameTo(file)) throw IOException("Could not save the APK")
+            updates.value = UpdateState(asset, UpdatePhase.READY)
+            UpdateNotifications.show(context, state.value)
+            return true
         } catch (e: Exception) {
-            Log.w(TAG, "Update notification failed: ${e.message}")
+            part.delete()
+            Log.w(TAG, "Download failed: ${e.message}")
+            updates.value = UpdateState(asset, UpdatePhase.FAILED, error = "Download failed. Tap Retry to try again.")
+            UpdateNotifications.show(context, state.value)
+            if (e is CancellationException) throw e
+            return false
         }
     }
 
-    private fun pruneUpdates(context: Context, keep: File?) {
-        File(context.filesDir, UPDATES_DIR).listFiles()?.forEach { f ->
-            if (f.absolutePath != keep?.absolutePath && f.name != "${keep?.name}.part") {
-                runCatching { f.delete() }
+    private inline fun <T> get(url: String, timeout: Int, read: (HttpURLConnection) -> T): T {
+        val connection = URL(url).openConnection() as HttpURLConnection
+        try {
+            connection.connectTimeout = minOf(timeout, 15_000)
+            connection.readTimeout = timeout
+            connection.useCaches = false
+            connection.setRequestProperty("User-Agent", "DeltaTorX-Android")
+            if (connection.responseCode != 200) throw IOException("HTTP ${connection.responseCode}")
+            return read(connection)
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    fun install(context: Context, asset: ReleaseAsset) {
+        val app = context.applicationContext
+        val previous = updates.getAndUpdate {
+            if (it.release == asset && it.phase == UpdatePhase.READY) it.copy(phase = UpdatePhase.INSTALLING, error = "")
+            else it
+        }
+        if (previous.release != asset || previous.phase != UpdatePhase.READY) return
+        scope.launch {
+            try {
+                val file = store(app).apk(asset)
+                if (!asset.isComplete(file)) {
+                    failure(app, "The APK is missing or damaged. Download it again.", downloadAgain = true)
+                    return@launch
+                }
+                ReleaseInstaller.commit(app, file)
+            } catch (e: Exception) {
+                Log.w(TAG, "Install failed: ${e.message}")
+                failure(app, "Cannot start installation: ${e.message}")
             }
         }
     }
 
-    /**
-     * Semver-style order: numeric parts first, then a version with a suffix
-     * (`1.0.2-test1`) sorts before the same version without one (`1.0.2`).
-     *
-     * Parts used to be kept only when they were whole numbers, so `2-test1` was
-     * dropped and `1.0.2-test1` compared as `1.0` -- older than `1.0.1`, which
-     * the updater then offered as an upgrade.
-     */
-    internal fun compareVersions(a: String, b: String): Int {
-        val (na, sa) = splitVersion(a)
-        val (nb, sb) = splitVersion(b)
-        for (i in 0 until maxOf(na.size, nb.size)) {
-            val x = na.getOrElse(i) { 0 }
-            val y = nb.getOrElse(i) { 0 }
-            if (x != y) return x.compareTo(y)
+    fun failure(context: Context, reason: String, downloadAgain: Boolean = false) {
+        updates.update { current ->
+            if (current.release == null || current.phase == UpdatePhase.DOWNLOADING) current else current.copy(
+                phase = if (downloadAgain) UpdatePhase.FAILED else UpdatePhase.READY, error = reason
+            )
         }
-        return when {
-            sa == sb -> 0
-            sa.isEmpty() -> 1
-            sb.isEmpty() -> -1
-            else -> sa.compareTo(sb)
-        }
+        UpdateNotifications.show(context, state.value)
     }
 
-    /** `v1.0.2-test1` -> ([1, 0, 2], "test1"). */
-    private fun splitVersion(v: String): Pair<List<Int>, String> {
-        val clean = v.trim().removePrefix("v")
-        val cut = clean.indexOfFirst { it == '-' || it == '+' }
-        val core = if (cut < 0) clean else clean.substring(0, cut)
-        val suffix = if (cut < 0) "" else clean.substring(cut + 1)
-        return core.split('.').map { part -> part.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 } to suffix
+    fun installed(context: Context) {
+        updates.value = UpdateState()
+        UpdateNotifications.clear(context)
     }
+}
 
-    private const val NOTIFICATION_UPDATE_ID = 42
+class ReleaseWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
+    override suspend fun doWork(): Result =
+        if (ReleaseChecker.check(applicationContext, force = true) || runAttemptCount >= 2) Result.success()
+        else Result.retry()
+
+    companion object {
+        fun schedule(context: Context) {
+            val request = PeriodicWorkRequestBuilder<ReleaseWorker>(6, TimeUnit.HOURS)
+                .setInitialDelay(6, TimeUnit.HOURS)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .build()
+            WorkManager.getInstance(context).enqueueUniquePeriodicWork(
+                "app_release_check", ExistingPeriodicWorkPolicy.KEEP, request
+            )
+        }
+    }
 }

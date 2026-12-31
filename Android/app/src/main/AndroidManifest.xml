@@ -102,9 +102,5 @@
         <receiver
             android:name=".InstallResultReceiver"
             android:exported="false" />
-
-        <receiver
-            android:name=".InstallTriggerReceiver"
-            android:exported="false" />
     </application>
 </manifest>

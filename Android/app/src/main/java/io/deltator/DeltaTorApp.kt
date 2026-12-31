@@ -32,7 +32,9 @@ class DeltaTorApp : Application() {
             BridgeStore.refreshState(this@DeltaTorApp)
             BridgeStore.autoUpdateIfStale(this@DeltaTorApp)
         }
-        appScope.launch { ReleaseChecker.check(this@DeltaTorApp) }
+        runCatching { ReleaseWorker.schedule(this) }.onFailure {
+            AppLog.w("App", "Cannot schedule release checks: ${it.message}")
+        }
         // Opening the sheet loads the cache and refreshes it on demand.
         // WorkManager handles subsequent background refreshes.
         scheduleProxyChainDailyUpdate()

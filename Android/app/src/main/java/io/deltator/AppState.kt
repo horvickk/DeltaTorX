@@ -186,22 +186,6 @@ object AppState {
         val error: String? = null
     )
 
-    data class ReleaseState(
-        val checking: Boolean = false,
-        val latestVersion: String = "",
-        val latestUrl: String = "",
-        val newer: Boolean = false,
-        /** idle | downloading | ready | error */
-        val phase: String = "idle",
-        val bytes: Long = 0L,
-        val totalBytes: Long = 0L,
-        /** True when the APK was already downloaded in an earlier run, so the
-         *  install dialog should open by itself instead of waiting for a tap. */
-        val autoPrompt: Boolean = false,
-        /** Why the last install attempt did not open the installer, if it did not. */
-        val lastError: String = ""
-    )
-
     private val _state = MutableStateFlow(VpnState())
     val state: StateFlow<VpnState> = _state.asStateFlow()
 
@@ -242,9 +226,6 @@ object AppState {
 
     private val _bridgeState = MutableStateFlow(BridgeState())
     val bridgeState: StateFlow<BridgeState> = _bridgeState.asStateFlow()
-
-    private val _releaseState = MutableStateFlow(ReleaseState(checking = true))
-    val releaseState: StateFlow<ReleaseState> = _releaseState.asStateFlow()
 
     @Volatile
     var vpnStarted = false
@@ -309,9 +290,5 @@ object AppState {
 
     fun updateBridge(block: (BridgeState) -> BridgeState) {
         _bridgeState.update(block)
-    }
-
-    fun updateRelease(block: (ReleaseState) -> ReleaseState) {
-        _releaseState.update(block)
     }
 }
