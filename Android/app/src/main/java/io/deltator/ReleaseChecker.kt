@@ -19,9 +19,11 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -61,7 +63,7 @@ internal object ReleaseChecker {
                 store.prune(cached)
                 if (cached != null) {
                     // This is independent of GitHub. A cold notification tap must work offline.
-                    if (cached.isComplete(store.apk(cached))) {
+                    if (runCatching { cached.isComplete(store.apk(cached)) }.getOrDefault(false)) {
                         updates.value = UpdateState(cached, UpdatePhase.READY)
                     } else {
                         updates.value = UpdateState(cached, UpdatePhase.FAILED, error = "Download interrupted.")
@@ -79,10 +81,7 @@ internal object ReleaseChecker {
             }
 
             updates.update { it.copy(checking = true, checkError = "") }
-            val latest = get(API_LATEST, 8_000) { connection ->
-                val body = connection.inputStream.bufferedReader().use { it.readText() }
-                ReleaseCatalog.newer(JSONObject(body), BuildConfig.VERSION_NAME, Build.SUPPORTED_ABIS.toList())
-            }
+            val latest = latestRelease()
             checkedAt = SystemClock.elapsedRealtime()
             val active = state.value
             val pending = active.release
@@ -110,16 +109,31 @@ internal object ReleaseChecker {
 
     fun retry(context: Context) {
         val app = context.applicationContext
+        val release = state.value.release ?: return
         scope.launch {
-            if (!transfer.tryLock()) return@launch
-            try {
+            transfer.withLock {
                 val active = state.value
-                val release = active.release ?: return@launch
-                if (active.phase != UpdatePhase.FAILED) return@launch
+                if (active.phase != UpdatePhase.FAILED || active.release != release) return@launch
                 updates.value = UpdateState(release, UpdatePhase.DOWNLOADING, total = release.size)
                 download(app, store(app), release)
-            } finally {
-                transfer.unlock()
+            }
+        }
+    }
+
+    private fun latestRelease(): ReleaseAsset? {
+        val installed = BuildConfig.VERSION_NAME
+        val abis = Build.SUPPORTED_ABIS.toList()
+        return try {
+            get(API_LATEST, 8_000) { connection ->
+                val body = connection.inputStream.bufferedReader().use { it.readText() }
+                ReleaseCatalog.newer(JSONObject(body), installed, abis)
+            }
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Log.w(TAG, "Release API unavailable, checking published APK checksums: ${e.message}")
+            get("$RELEASES/latest/download/SHA256SUMS.txt", 10_000) { connection ->
+                val checksums = connection.inputStream.bufferedReader().use { it.readText() }
+                ReleaseCatalog.fromChecksums(checksums, installed, abis)
             }
         }
     }
@@ -187,9 +201,11 @@ internal object ReleaseChecker {
 
     fun install(context: Context, asset: ReleaseAsset) {
         val app = context.applicationContext
-        val current = state.value
-        if (current.release != asset || current.phase != UpdatePhase.READY) return
-        if (!updates.compareAndSet(current, current.copy(phase = UpdatePhase.INSTALLING, error = ""))) return
+        val previous = updates.getAndUpdate {
+            if (it.release == asset && it.phase == UpdatePhase.READY) it.copy(phase = UpdatePhase.INSTALLING, error = "")
+            else it
+        }
+        if (previous.release != asset || previous.phase != UpdatePhase.READY) return
         scope.launch {
             try {
                 val file = store(app).apk(asset)
@@ -207,7 +223,7 @@ internal object ReleaseChecker {
 
     fun failure(context: Context, reason: String, downloadAgain: Boolean = false) {
         updates.update { current ->
-            if (current.release == null) current else current.copy(
+            if (current.release == null || current.phase == UpdatePhase.DOWNLOADING) current else current.copy(
                 phase = if (downloadAgain) UpdatePhase.FAILED else UpdatePhase.READY, error = reason
             )
         }

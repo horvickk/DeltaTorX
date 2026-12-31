@@ -125,10 +125,13 @@ internal fun UpdateHost(request: UpdateRequest?, onConsumed: () -> Unit) {
     // A cold notification tap may precede the disk read. Consume it once, for that exact file.
     LaunchedEffect(installToken, asset, update.phase, update.checking) {
         val token = installToken ?: return@LaunchedEffect
-        if (asset == null && update.checking) return@LaunchedEffect
-        installToken = null
         allowed = ReleaseInstaller.canInstall(context)
-        if (asset != null && asset.installToken == token && allowed) ReleaseChecker.install(context, asset)
+        when (update.installAction(token, allowed)) {
+            InstallAction.WAIT_FOR_DISK -> return@LaunchedEffect
+            InstallAction.INSTALL -> ReleaseChecker.install(context, requireNotNull(asset))
+            InstallAction.REQUEST_PERMISSION, InstallAction.SHOW_UPDATE -> open = true
+        }
+        installToken = null
     }
 
     val prompt = update.promptKey
@@ -152,7 +155,15 @@ internal fun UpdateHost(request: UpdateRequest?, onConsumed: () -> Unit) {
                 .border(1.dp, DeltaTor.BorderLight, shape).verticalScroll(rememberScrollState()).padding(20.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Text("APP UPDATES", color = DeltaTor.GreenLight, style = MaterialTheme.typography.labelSmall)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("APP UPDATES", modifier = Modifier.weight(1f), color = DeltaTor.GreenLight,
+                    style = MaterialTheme.typography.labelSmall)
+                if (update.needsAttention) {
+                    TextButton(enabled = !update.checking, onClick = { ReleaseChecker.refresh(context, force = true) }) {
+                        Text(if (update.checking) "Checking…" else "Check now", color = DeltaTor.AccentLight)
+                    }
+                }
+            }
             Text(asset?.let { "DeltaTorX ${it.version}" } ?: "DeltaTorX ${BuildConfig.VERSION_NAME}",
                 style = MaterialTheme.typography.headlineMedium, color = DeltaTor.Text)
             val details = when (update.phase) {
@@ -168,6 +179,10 @@ internal fun UpdateHost(request: UpdateRequest?, onConsumed: () -> Unit) {
                 UpdatePhase.FAILED -> "The new version is still available."
             }
             Text(details, style = MaterialTheme.typography.bodyMedium, color = DeltaTor.Text)
+            if (asset != null && update.checkError.isNotBlank()) {
+                Text("Could not check for a newer version. Showing the saved update.",
+                    style = MaterialTheme.typography.bodySmall, color = DeltaTor.AmberLight)
+            }
             if (update.error.isNotBlank()) {
                 Text(update.error, style = MaterialTheme.typography.bodyMedium, color = DeltaTor.AmberLight)
             }

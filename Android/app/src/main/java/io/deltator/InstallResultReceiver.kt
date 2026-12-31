@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 
 internal object ReleaseInstaller {
+    private const val EXTRA_SESSION = "io.deltator.extra.INSTALL_SESSION"
     private val pending = MutableStateFlow<Intent?>(null)
     val confirmation = pending.asStateFlow()
     @Volatile private var sessionId: Int? = null
@@ -39,7 +40,7 @@ internal object ReleaseInstaller {
                 }
                 // PackageInstaller supplies EXTRA_STATUS and, when needed, the confirmation intent.
                 val result = PendingIntent.getBroadcast(
-                    context, id, Intent(context, InstallResultReceiver::class.java),
+                    context, id, Intent(context, InstallResultReceiver::class.java).putExtra(EXTRA_SESSION, id),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
                 )
                 session.commit(result.intentSender)
@@ -52,7 +53,7 @@ internal object ReleaseInstaller {
     }
 
     fun onResult(context: Context, intent: Intent) {
-        val id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1)
+        val id = intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, intent.getIntExtra(EXTRA_SESSION, -1))
         val status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)
         // The system can deliver the final callback to a newly installed process.
         if (status == PackageInstaller.STATUS_SUCCESS) {

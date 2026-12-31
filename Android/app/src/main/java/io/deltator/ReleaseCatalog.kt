@@ -12,6 +12,8 @@ internal const val RELEASES = "https://github.com/$REPO/releases"
 
 internal enum class UpdatePhase { IDLE, DOWNLOADING, FAILED, READY, INSTALLING }
 
+internal enum class InstallAction { WAIT_FOR_DISK, SHOW_UPDATE, REQUEST_PERMISSION, INSTALL }
+
 internal data class UpdateState(
     val release: ReleaseAsset? = null,
     val phase: UpdatePhase = UpdatePhase.IDLE,
@@ -25,6 +27,13 @@ internal data class UpdateState(
     val needsAttention: Boolean get() = phase == UpdatePhase.READY || phase == UpdatePhase.FAILED
     val promptKey: String? get() =
         if (release != null && (needsAttention || phase == UpdatePhase.INSTALLING)) "${release.version}/$phase/$error" else null
+
+    fun installAction(token: String, allowed: Boolean): InstallAction = when {
+        release == null && checking -> InstallAction.WAIT_FOR_DISK
+        phase != UpdatePhase.READY || release?.installToken != token -> InstallAction.SHOW_UPDATE
+        !allowed -> InstallAction.REQUEST_PERMISSION
+        else -> InstallAction.INSTALL
+    }
 }
 
 internal data class ReleaseAsset(
@@ -71,6 +80,22 @@ internal object ReleaseCatalog {
         val sha = if (digest.startsWith("sha256:")) digest.substringAfter(':') else ""
         require(sha.isEmpty() || checksum.matches(sha)) { "Invalid APK checksum" }
         return ReleaseAsset(version, name, url, size, sha)
+    }
+
+    /** The release job publishes the same names and digests on github.com, independently of API quota. */
+    fun fromChecksums(text: String, installed: String, abis: List<String>): ReleaseAsset? {
+        val pattern = Regex("""([0-9a-fA-F]{64})\s+(deltatorx-(v\d+\.\d+\.\d+)-[a-zA-Z0-9_-]+\.apk)""")
+        val files = JSONArray()
+        var tag: String? = null
+        for (line in text.lineSequence()) {
+            val (digest, name, version) = pattern.matchEntire(line.trim())?.destructured ?: continue
+            require(tag == null || version == tag) { "Mixed release versions" }
+            tag = version
+            files.put(JSONObject().put("name", name).put("digest", "sha256:$digest")
+                .put("browser_download_url", "$RELEASES/download/$version/$name"))
+        }
+        requireNotNull(tag) { "Missing APK checksums" }
+        return newer(JSONObject().put("tag_name", tag).put("assets", files), installed, abis)
     }
 
     /** The APK for the first ABI this device supports, universal as fallback. */
@@ -144,10 +169,11 @@ internal class ReleaseStore(val directory: File, private val installed: String, 
 
     fun save(asset: ReleaseAsset) {
         directory.mkdirs()
+        val item = JSONObject().put("name", asset.name).put("browser_download_url", asset.url)
+            .put("size", asset.size)
+        if (asset.sha256.isNotBlank()) item.put("digest", "sha256:${asset.sha256}")
         val json = JSONObject().put("tag_name", asset.url.substringBeforeLast('/').substringAfterLast('/'))
-            .put("token", asset.installToken)
-            .put("assets", JSONArray().put(JSONObject().put("name", asset.name).put("browser_download_url", asset.url)
-                .put("size", asset.size).put("digest", asset.sha256.takeIf { it.isNotBlank() }?.let { "sha256:$it" })))
+            .put("token", asset.installToken).put("assets", JSONArray().put(item))
         val part = File(directory, "pending.json.part")
         part.writeText(json.toString())
         if (!part.renameTo(metadata)) throw IOException("Cannot save update information")

@@ -73,4 +73,46 @@ class UpdateRecoveryTest {
         assertNull(ready.copy(phase = UpdatePhase.DOWNLOADING).promptKey)
         assertNull(UpdateState().promptKey)
     }
+
+    @Test fun tapWaitsForDiskButDoesNotWaitForInternetOrTriggerTwice() {
+        val token = asset.installToken
+        val cold = UpdateState(checking = true)
+        val ready = cold.copy(release = asset, phase = UpdatePhase.READY)
+        assertEquals(InstallAction.WAIT_FOR_DISK, cold.installAction(token, true))
+        assertEquals(InstallAction.SHOW_UPDATE, UpdateState().installAction(token, true))
+        assertEquals(InstallAction.REQUEST_PERMISSION, ready.installAction(token, false))
+        assertEquals(InstallAction.INSTALL, ready.installAction(token, true))
+        assertEquals(InstallAction.SHOW_UPDATE, ready.installAction("untrusted", true))
+        for (phase in listOf(UpdatePhase.DOWNLOADING, UpdatePhase.FAILED, UpdatePhase.INSTALLING)) {
+            assertEquals(InstallAction.SHOW_UPDATE, ready.copy(phase = phase).installAction(token, true))
+        }
+    }
+
+    @Test fun apiFallbackSelectsTheSameAbiAndChecksDigestEvenWithNoSize() {
+        val checksums = listOf(
+            "$sha  deltatorx-v1.5.1-windows-x64-portable.zip",
+            "$sha  deltatorx-v1.5.1-universal.apk",
+            "$sha  $name"
+        ).joinToString("\r\n")
+        val selected = ReleaseCatalog.fromChecksums(checksums, "1.5.0", abis)!!
+        assertEquals(url, selected.url)
+        assertEquals(sha, selected.sha256)
+        assertEquals(0L, selected.size)
+        val saved = store()
+        saved.save(selected)
+        assertEquals(selected, saved.restore())
+        saved.apk(selected).writeText("corrupt")
+        assertFalse(selected.isComplete(saved.apk(selected)))
+        assertNull(ReleaseCatalog.fromChecksums(checksums, "1.5.1", abis))
+        assertTrue(ReleaseCatalog.fromChecksums(checksums, "1.5.0", listOf("arm64"))!!.name.endsWith("-universal.apk"))
+    }
+
+    @Test fun invalidManifestCannotInventAnUpgradeOrInstallAnArbitraryUrl() {
+        for (invalid in listOf("", "not a checksum  $name", "$sha  ../$name", "$sha  https://example.org/$name",
+            "$sha  $name\n$sha  deltatorx-v1.6.1-universal.apk")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                ReleaseCatalog.fromChecksums(invalid, "1.5.0", abis)
+            }
+        }
+    }
 }
