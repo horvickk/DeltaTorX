@@ -8,7 +8,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReleaseCheckerTest {
-    private fun older(a: String, b: String) = ReleaseChecker.compareVersions(a, b) < 0
+    private fun older(a: String, b: String) = ReleaseCatalog.compareVersions(a, b) < 0
 
     private fun assets(vararg names: String): JSONObject {
         val files = JSONArray()
@@ -24,18 +24,18 @@ class ReleaseCheckerTest {
         val all = "deltatorx-v1.5.0-universal.apk"
         val files = assets(arm64, all, arm32)
         assertEquals(Triple(arm32, "https://example.org/$arm32", 42L),
-            ReleaseChecker.pickAsset(files, "1.5.0", listOf("armeabi-v7a")))
-        assertEquals(arm64, ReleaseChecker.pickAsset(assets(arm32, arm64), "1.5.0",
+            ReleaseCatalog.pickAsset(files, "1.5.0", listOf("armeabi-v7a")))
+        assertEquals(arm64, ReleaseCatalog.pickAsset(assets(arm32, arm64), "1.5.0",
             listOf("arm64-v8a", "armeabi-v7a"))?.first)
-        assertEquals(all, ReleaseChecker.pickAsset(files, "1.5.0", listOf("x86_64"))?.first)
+        assertEquals(all, ReleaseCatalog.pickAsset(files, "1.5.0", listOf("x86_64"))?.first)
     }
 
     @Test fun rejectsUnrelatedApksAndRecognizesLegacyNames() {
         val files = assets("deltatorx-v1.5.0-arm64-v8a.apk", "deltatorx-v1.4.1-universal.apk", "other.apk")
         val abis = listOf("armeabi-v7a")
-        assertNull(ReleaseChecker.pickAsset(files, "1.5.0", abis))
+        assertNull(ReleaseCatalog.pickAsset(files, "1.5.0", abis))
         val old = "deltator-1.0.0-armeabi-v7a.apk"
-        assertEquals(old, ReleaseChecker.pickAsset(assets(old), "1.0.0", abis)?.first)
+        assertEquals(old, ReleaseCatalog.pickAsset(assets(old), "1.0.0", abis)?.first)
     }
 
     @Test fun ordersVersions() {
@@ -45,7 +45,7 @@ class ReleaseCheckerTest {
         assertTrue(older("1.0.2-test1", "1.0.2-test2"))
         assertTrue(older("1.0.9", "1.0.10"))
         assertTrue(older("1.9.0", "2.0.0"))
-        assertTrue(ReleaseChecker.compareVersions("v1.0.1", "1.0.1") == 0)
+        assertTrue(ReleaseCatalog.compareVersions("v1.0.1", "1.0.1") == 0)
         // the reported bug: a test build must not see 1.0.1 as an update
         assertTrue(!older("1.0.2-test1", "1.0.1"))
     }

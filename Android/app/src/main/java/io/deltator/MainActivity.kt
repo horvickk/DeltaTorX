@@ -130,8 +130,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.flow.filterNotNull
 import io.deltator.tunnel.BridgeExport
 import io.deltator.tunnel.BridgeStore
 import androidx.core.graphics.drawable.toBitmap
@@ -157,6 +158,8 @@ class MainActivity : ComponentActivity() {
         const val EXTRA_CONNECT = "io.deltator.extra.CONNECT"
     }
 
+    private var updateRequest by mutableStateOf<UpdateRequest?>(null)
+
     private val vpnPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             if (result.resultCode == Activity.RESULT_OK) {
@@ -175,6 +178,14 @@ class MainActivity : ComponentActivity() {
         ExitNodes.loadDirectory(this)
         maybeShowFirstRunNotice()
         handleConnectRequest(intent)
+        if (savedInstanceState == null) handleUpdateRequest(intent)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                ReleaseInstaller.confirmation.filterNotNull().collect {
+                    ReleaseInstaller.confirm(this@MainActivity, it)
+                }
+            }
+        }
         setContent {
             DeltaTorTheme {
                 DeltaTorScreen(
@@ -208,8 +219,10 @@ class MainActivity : ComponentActivity() {
                     onStopVpn = { sendAction(TorVpnService.ACTION_STOP_VPN) },
                     onDisconnect = { sendAction(TorVpnService.ACTION_DISCONNECT) },
                     onChainPick = { host, port -> sendActionChain(host, port) },
-                    onUpdateBridges = { BridgeStore.update(applicationContext) }
+                    onUpdateBridges = { BridgeStore.update(applicationContext) },
+                    onOpenUpdates = { updateRequest = UpdateRequest() }
                 )
+                UpdateHost(updateRequest, onConsumed = { updateRequest = null })
             }
         }
     }
@@ -255,9 +268,23 @@ class MainActivity : ComponentActivity() {
         )
     )
 
+    override fun onStart() {
+        super.onStart()
+        ReleaseChecker.refresh(this)
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleConnectRequest(intent)
+        handleUpdateRequest(intent)
+    }
+
+    private fun handleUpdateRequest(intent: Intent) {
+        if (intent.action != UpdateNotifications.ACTION_OPEN ||
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+        updateRequest = UpdateRequest(intent.getStringExtra(UpdateNotifications.EXTRA_INSTALL))
+        intent.removeExtra(UpdateNotifications.EXTRA_INSTALL)
+        intent.action = null
     }
 
     /**
@@ -350,7 +377,8 @@ fun DeltaTorScreen(
     onStopVpn: () -> Unit,
     onDisconnect: () -> Unit,
     onChainPick: (host: String, port: Int) -> Unit,
-    onUpdateBridges: () -> Unit
+    onUpdateBridges: () -> Unit,
+    onOpenUpdates: () -> Unit
 ) {
     var screen by remember { mutableStateOf(Screen.Main) }
 
@@ -374,6 +402,7 @@ fun DeltaTorScreen(
                 onDisconnect = onDisconnect,
                 onChainPick = onChainPick,
                 onUpdateBridges = onUpdateBridges,
+                onOpenUpdates = onOpenUpdates,
                 onOpenLog = goLog,
                 onOpenSplitTunnel = goSplit,
                 onOpenRoutes = goRoutes
@@ -392,12 +421,12 @@ private fun MainScreen(
     onDisconnect: () -> Unit,
     onChainPick: (host: String, port: Int) -> Unit,
     onUpdateBridges: () -> Unit,
+    onOpenUpdates: () -> Unit,
     onOpenLog: () -> Unit,
     onOpenSplitTunnel: () -> Unit,
     onOpenRoutes: () -> Unit
 ) {
     val state by AppState.state.collectAsStateWithLifecycle()
-    val release by AppState.releaseState.collectAsStateWithLifecycle()
     val chain by AppState.chainState.collectAsStateWithLifecycle()
     val sc = stateColor(state, chain)
     val context = LocalContext.current
@@ -406,40 +435,6 @@ private fun MainScreen(
     // dismissed by a swipe or by picking a server.
     var showChainSheet by remember { mutableStateOf(false) }
     var chainWarningFor by remember { mutableStateOf<Pair<String, Int>?>(null) }
-
-    // An APK downloaded in an earlier run opens the installer by itself as soon
-    // as this screen is up. The latch matters: without it a cancel would bring
-    // the dialog straight back on the next recomposition, and the intent of the
-    // automatic prompt is once per launch, not once per frame.
-    var updateDialogShown by remember { mutableStateOf(false) }
-    var showUpdateDialog by remember { mutableStateOf(false) }
-    var updateDialogStep by remember { mutableStateOf("intro") }
-    var awaitingInstallPermission by remember { mutableStateOf(false) }
-    LaunchedEffect(release.newer, release.phase) {
-        if (release.newer && release.phase == "ready" && !updateDialogShown) {
-            updateDialogShown = true
-            showUpdateDialog = true
-            updateDialogStep = "intro"
-        }
-    }
-    // After the user taps "Open Settings" and grants the install permission,
-    // coming back to the app is the signal to carry on: kick the install off
-    // automatically so the system's own install confirmation appears without
-    // making them find the banner and tap again. The dialog stays up either
-    // way — cancelling the system confirmation just brings them back to it.
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                if (awaitingInstallPermission && ReleaseChecker.canInstall(context)) {
-                    awaitingInstallPermission = false
-                    ReleaseChecker.installLatest(context)
-                }
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
 
     val connecting = state.connecting || chain.status == AppState.ChainStatus.CONNECTING
     // After handoff the chain owns the interface and the plain VPN state is reset.
@@ -469,24 +464,6 @@ private fun MainScreen(
                 // (button, back, tap outside - all of them mean "understood")
                 // is what opens the server sheet.
                 if (kind == AppState.NoticeKind.ChainIntro && state.connected) showChainSheet = true
-            }
-        )
-    }
-
-    if (showUpdateDialog) {
-        UpdateAvailableDialog(
-            version = release.latestVersion,
-            step = updateDialogStep,
-            onUpdate = {
-                if (ReleaseChecker.canInstall(context)) {
-                    ReleaseChecker.installLatest(context)
-                } else {
-                    updateDialogStep = "permission"
-                }
-            },
-            onOpenSettings = {
-                awaitingInstallPermission = true
-                ReleaseChecker.openUnknownSources(context)
             }
         )
     }
@@ -533,6 +510,7 @@ private fun MainScreen(
                 ControlDrawer(
                     onClose = closeDrawer,
                     onUpdateBridges = onUpdateBridges,
+                    onOpenUpdates = { closeDrawer(); onOpenUpdates() },
                     onOpenLog = { closeDrawer(); onOpenLog() },
                     onOpenSplitTunnel = { closeDrawer(); onOpenSplitTunnel() },
                     onOpenRoutes = { closeDrawer(); onOpenRoutes() }
@@ -553,27 +531,6 @@ private fun MainScreen(
                 onOpenDrawer = openDrawer,
                 modifier = Modifier.align(Alignment.TopCenter)
             )
-
-            if (release.newer && release.latestVersion.isNotBlank()) {
-                UpdateBanner(
-                    version = release.latestVersion,
-                    phase = release.phase,
-                    progress = if (release.totalBytes > 0L) {
-                        release.bytes.toFloat() / release.totalBytes.toFloat()
-                    } else 0f,
-                    error = release.lastError,
-                    onTap = {
-                        when (release.phase) {
-                            "ready" -> ReleaseChecker.installLatest(context)
-                            "downloading" -> Unit
-                            else -> ReleaseChecker.retryDownload(context)
-                        }
-                    },
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .offset(y = 98.dp)
-                )
-            }
 
             StateBlock(
                 connecting = connecting,
@@ -635,6 +592,11 @@ private fun MainScreen(
                     )
                 },
                 modifier = Modifier.align(Alignment.BottomCenter)
+            )
+
+            UpdateBanner(
+                onTap = onOpenUpdates,
+                modifier = Modifier.align(Alignment.TopCenter).offset(y = 74.dp)
             )
         }
     }
@@ -819,7 +781,7 @@ private fun NoticeDialog(
 }
 
 @Composable
-private fun NoticeButton(
+internal fun NoticeButton(
     label: String,
     modifier: Modifier = Modifier,
     primary: Boolean = true,
@@ -858,100 +820,10 @@ private fun NoticeButton(
 }
 
 @Composable
-private fun UpdateAvailableDialog(
-    version: String,
-    step: String,
-    onUpdate: () -> Unit,
-    onOpenSettings: () -> Unit
-) {
-    // Mandatory update: no "not now", and neither a tap outside nor the back
-    // key dismisses it. The only way forward is the install path below.
-    Dialog(
-        onDismissRequest = {},
-        properties = DialogProperties(
-            dismissOnBackPress = false,
-            dismissOnClickOutside = false
-        )
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(22.dp))
-                .background(
-                    Brush.verticalGradient(listOf(Color(0xFF20242F), DeltaTor.Surface)),
-                    RoundedCornerShape(22.dp)
-                )
-                .border(1.dp, DeltaTor.BorderLight, RoundedCornerShape(22.dp))
-                .padding(horizontal = 20.dp, vertical = 20.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(DeltaTor.Green.copy(alpha = 0.16f)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    WarnIcon(color = DeltaTor.Green)
-                }
-                Spacer(Modifier.width(12.dp))
-                Text(
-                    "NEW RELEASE",
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        letterSpacing = 1.5.sp,
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = DeltaTor.GreenLight
-                )
-            }
-            Spacer(Modifier.height(14.dp))
-            if (step == "permission") {
-                Text(
-                    "One more step",
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = 20.sp
-                    ),
-                    color = DeltaTor.Text
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Android needs you to allow DeltaTorX to install apps from " +
-                        "this source before it can update itself. Tap Open " +
-                        "Settings, turn the switch on, then come back.",
-                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
-                    color = DeltaTor.Text
-                )
-            } else {
-                Text(
-                    "DeltaTorX $version is available",
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        lineHeight = 20.sp
-                    ),
-                    color = DeltaTor.Text
-                )
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "A newer version has been downloaded and is ready to install.",
-                    style = MaterialTheme.typography.bodyMedium.copy(lineHeight = 20.sp),
-                    color = DeltaTor.Text
-                )
-            }
-            Spacer(Modifier.height(20.dp))
-            NoticeButton(
-                label = if (step == "permission") "OPEN SETTINGS" else "UPDATE",
-                modifier = Modifier.fillMaxWidth(),
-                onClick = if (step == "permission") onOpenSettings else onUpdate
-            )
-        }
-    }
-}
-
-@Composable
 private fun ControlDrawer(
     onClose: () -> Unit,
     onUpdateBridges: () -> Unit,
+    onOpenUpdates: () -> Unit,
     onOpenLog: () -> Unit,
     onOpenSplitTunnel: () -> Unit,
     onOpenRoutes: () -> Unit
@@ -1071,6 +943,7 @@ private fun ControlDrawer(
             modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(bottom = 20.dp)
         ) {
+            item(key = "updates") { UpdateMenuRow(onOpenUpdates) }
             item(key = "loc-head") {
                 DrawerSection(
                     title = "LOCATION",
@@ -3420,87 +3293,6 @@ internal fun ScreenTopBar(
             action?.invoke()
         }
         DividerLine()
-    }
-}
-
-@Composable
-private fun UpdateBanner(
-    version: String,
-    phase: String,
-    progress: Float,
-    error: String,
-    onTap: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val shape = RoundedCornerShape(16.dp)
-    val downloading = phase == "downloading"
-    val status = when {
-        downloading -> "Downloading update\u2026 ${(progress.coerceIn(0f, 1f) * 100).toInt()}%"
-        phase == "ready" -> "Update downloaded \u00b7 tap to install"
-        phase == "error" -> "Download failed \u00b7 tap to retry"
-        else -> "Downloading update\u2026"
-    }
-    Column(
-        modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .clip(shape)
-            .background(
-                Brush.horizontalGradient(listOf(Color(0xFF2A2140), DeltaTor.Surface)),
-                shape
-            )
-            .border(1.dp, DeltaTor.Accent.copy(alpha = 0.45f), shape)
-            .clickable { onTap() }
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(
-                Modifier
-                    .size(9.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(
-                        when {
-                            phase == "error" -> DeltaTor.Red
-                            phase == "ready" -> DeltaTor.Green
-                            else -> DeltaTor.Amber
-                        }
-                    )
-            )
-            Spacer(Modifier.width(8.dp))
-            Text(
-                "NEW RELEASE v$version",
-                style = MaterialTheme.typography.labelSmall.copy(
-                    letterSpacing = 1.3.sp,
-                    fontWeight = FontWeight.Bold
-                ),
-                color = if (phase == "error") DeltaTor.Red else DeltaTor.GreenLight
-            )
-        }
-        Spacer(Modifier.height(5.dp))
-        Text(
-            status,
-            style = MaterialTheme.typography.bodySmall.copy(letterSpacing = 0.2.sp),
-            color = DeltaTor.Muted
-        )
-        if (error.isNotEmpty()) {
-            Spacer(Modifier.height(3.dp))
-            Text(
-                error,
-                style = MaterialTheme.typography.bodySmall.copy(letterSpacing = 0.2.sp),
-                color = DeltaTor.Amber
-            )
-        }
-        if (downloading) {
-            Spacer(Modifier.height(7.dp))
-            LinearProgressIndicator(
-                progress = { progress.coerceIn(0f, 1f) },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(4.dp),
-                color = DeltaTor.Green,
-                trackColor = DeltaTor.Border
-            )
-        }
     }
 }
 

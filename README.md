@@ -133,9 +133,12 @@ that still gets through on heavily filtered networks.
   [OnionHop-Bridges-Collector](https://github.com/center2055/OnionHop-Bridges-Collector)
   with a bundled offline copy, per-mode bridge stats, and a zip export of the working
   list to move a known-good setup to another device. DNSTT uses the bundled list.
-- **Built-in updater** — checks for new releases, downloads in the background with a
-  progress banner, and installs by itself; no browser needed. The build downloads the route lists from runetfreedom (`fetchGeoLists`), so it
-needs network access.
+- **Built-in updater** — checks on opening the app and periodically in the background.
+  Open **Controls → App updates → Check now** to check manually. A downloaded update stays
+  on the home screen and can be installed offline. Tapping the ready notification opens the
+  installer or guides you to the Android permission screen. Android asks you to confirm.
+  **Later** hides the prompt until your next visit. If the download or installation fails,
+  the update remains available with a retry action.
 - **Stays out of your way** — live up/down speed and totals in the notification (even
   with the app swiped away, with disconnect actions right in the notification), a
   per-transport log viewer with filters, and a first-run notice in Persian, English and
